@@ -2,6 +2,7 @@
 // carreteras que ya usas) y propone primero tus propias salidas de Strava cuando encajan con la sesión.
 import { hav, detectClimbs, detectFlats, speedAt, climbMinutes, reverse } from './climbs.js';
 import { WORKOUTS, buildSession } from './workouts.js';
+import { CITIES } from './cities.js';
 
 const BROUTER = 'https://brouter.de/brouter';
 export const SPEED = 25;                                    // km/h medios estimados en llano
@@ -186,21 +187,18 @@ function viaWps(start, P, km, cities, exits) {
   return st.pt ? [st.pt, ...core, st.pt] : core;
 }
 
-// Ciudades y pueblos (para evitarlos) y puertos de montaña (nodos de carretera con mountain_pass=yes), de OpenStreetMap.
-async function osmAround(start, radius) {
-  const ar = `(around:${Math.round((radius + 15) * 1000)},${start[1]},${start[0]})`;
-  const q = `[out:json][timeout:12];(node["place"~"^(city|town)$"]${ar};node["mountain_pass"="yes"]${ar.replace(String(Math.round((radius + 15) * 1000)), String(Math.round(radius * 1000)))};);out;`;
+// Zona urbana aproximada: un círculo por núcleo (radio según habitantes; las grandes ciudades llevan además sus barrios).
+function citiesNear(start, radius) {
+  return CITIES.filter(([lon, lat]) => hav([lon, lat], start) < radius + 20)
+    .map(([lon, lat, k]) => ({ pos: [lon, lat], r: Math.max(0.5, 0.5 * Math.sqrt(k / 10)) }));
+}
+// Puertos de montaña de OpenStreetMap (nodos de carretera con mountain_pass=yes).
+async function osmPasses(start, radius) {
+  const q = `[out:json][timeout:8];node["mountain_pass"="yes"](around:${Math.round(radius * 1000)},${start[1]},${start[0]});out;`;
   const r = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body: 'data=' + encodeURIComponent(q),
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: AbortSignal.timeout?.(12000) });
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: AbortSignal.timeout?.(8000) });
   if (!r.ok) throw new Error('overpass');
-  const els = (await r.json()).elements, cities = [], passes = [];
-  for (const n of els) {
-    const pos = [+n.lon.toFixed(5), +n.lat.toFixed(5)], t = n.tags ?? {};
-    if (t.mountain_pass === 'yes') passes.push({ pos, name: t.name ?? null, pass: true });
-    else { const pop = +String(t.population ?? '').replace(/\D/g, '') || (t.place === 'city' ? 150000 : 15000);
-      cities.push({ pos, name: t.name, r: t.place === 'city' || pop > 80000 ? Math.max(2.5, 2.2 * Math.sqrt(pop / 1e5)) : Math.max(0.8, 1.3 * Math.sqrt(pop / 1e5)) }); }
-  }
-  return { cities, passes };
+  return (await r.json()).elements.map(n => ({ pos: [+n.lon.toFixed(5), +n.lat.toFixed(5)], name: n.tags?.name ?? null, pass: true }));
 }
 const inCity = (cities, p) => cities.some(c => hav(c.pos, p) < c.r);
 // Km hasta salir de la zona urbana yendo en una dirección.
@@ -264,8 +262,7 @@ export async function planRoutes(start, km, pref, need, tracks, onStep = () => {
   log.length = 0;
   const radius = Math.min(35, km * 0.45);
   const roads = myRoads(tracks, start, radius);
-  onStep('Buscando ciudades y puertos cercanos…');
-  const { cities, passes } = await osmAround(start, radius).catch(() => ({ cities: [], passes: [] }));
+  const cities = citiesNear(start, radius);
   const bearings0 = Array.from({ length: 12 }, (_, i) => i * 30);
   const esc = bearings0.map(b => escapeKm(cities, start, b));
   const ctx = { pref, need, km, roads, cities, minCity: 2.4 * Math.min(...esc) };
@@ -285,6 +282,8 @@ export async function planRoutes(start, km, pref, need, tracks, onStep = () => {
   // 2. Rutas nuevas (de una en una: el servidor gratuito no admite varias a la vez).
   const exits = exitPoints(roads, start, km), jobs = [];
   if (pref === 'climb') {
+    onStep('Buscando puertos cercanos…');
+    const passes = await osmPasses(start, radius).catch(() => []);
     // Cimas de las subidas de tus salidas (puertos con carretera que conoces) y puertos de OpenStreetMap.
     const myTops = [];
     for (const t of roads.rides.slice(0, 40)) {
