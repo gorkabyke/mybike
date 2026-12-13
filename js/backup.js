@@ -1,7 +1,7 @@
 // Copia de seguridad: exporta e importa todos los datos como un archivo .json.
 import * as store from './store.js';
 
-const KEYS = ['profile', 'plan', 'activities', 'chat'];   // se ampliará con plan, actividades y rutas en fases siguientes
+const KEYS = ['profile', 'plan', 'activities', 'chat'];   // las claves de Strava no se exportan   // se ampliará con plan, actividades y rutas en fases siguientes
 const VERSION = 1;
 
 export async function exportBackup() {

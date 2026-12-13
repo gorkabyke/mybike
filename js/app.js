@@ -6,6 +6,7 @@ import { root, show, nav, fmtDate } from './ui.js';
 import { today, planView, ensurePlan, coach } from './planui.js';
 import { availOf } from './profile.js';
 import { progress } from './progress.js';
+import * as strava from './strava.js';
 
 const GOALS = Object.fromEntries(STEPS[4].fields[0].opts);
 const DAY_NAMES = { L: 'Lun', M: 'Mar', X: 'Mié', J: 'Jue', V: 'Vie', S: 'Sáb', D: 'Dom' };
@@ -61,10 +62,12 @@ async function home() {
         <button class="btn ghost" data-go="edit">Editar perfil</button>
         <button class="btn ghost" data-go="backup">Copia de seguridad</button>
       </div>
+      <button class="btn ghost wide" data-go="strava">Strava</button>
     </section>`, e => {
     const go = e.target.closest('[data-go]')?.dataset.go;
     if (go === 'edit') editMenu();
     if (go === 'backup') backupScreen();
+    if (go === 'strava') stravaScreen();
   }, 'profile');
 }
 
@@ -154,11 +157,92 @@ function onboarding() {
   });
 }
 
+async function stravaScreen(note = '') {
+  const c = await strava.getConf();
+  const connected = !!c.refresh;
+  const esc = s => String(s ?? '').replace(/"/g, '&quot;');
+  show(`<section>
+      <button class="back" data-home>‹ Perfil</button>
+      <p class="kicker">Integraciones</p>
+      <h1>Strava</h1>
+      ${note ? `<div class="card hint">${note}</div>` : ''}
+      ${connected ? `
+        <div class="card"><h2>Conectado</h2><p>${c.athlete ? `Cuenta de ${c.athlete}` : 'Cuenta conectada'}</p>
+          <p class="muted small">Última sincronización: ${c.lastSync ? fmtDate(c.lastSync, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'nunca'}</p></div>
+        <button class="btn wide" data-sync>Sincronizar ahora</button>
+        <p class="muted center small">También se sincroniza sola al abrir la app (como mucho una vez por hora).</p>
+        <button class="btn ghost wide" data-off>Desconectar Strava</button>`
+      : `
+        <p class="sub">Pega los datos de tu aplicación de Strava (strava.com/settings/api). Se guardan solo en este iPhone.</p>
+        <div class="fields">
+          <div class="field"><label class="lbl">Client ID</label><input name="cid" inputmode="numeric" value="${esc(c.clientId)}"></div>
+          <div class="field"><label class="lbl">Client Secret</label><input name="sec" type="password" autocomplete="off" value="${esc(c.clientSecret)}"></div>
+        </div>
+        <button class="btn wide" data-connect>Guardar y conectar</button>
+        <h2 class="sec">¿Te ha dado un código?</h2>
+        <p class="muted small">Si al autorizar Strava se abrió en Safari y te mostró un código, pégalo aquí.</p>
+        <div class="composer"><input name="code" placeholder="Código de autorización" autocomplete="off"><button class="btn" data-code>Usar</button></div>`}
+      <p class="msg"></p>
+    </section>`, async e => {
+    const t = e.target.closest('button'); if (!t) return;
+    const msg = m => { root.querySelector('.msg').textContent = m; };
+    if (t.hasAttribute('data-home')) return home();
+    const q = n => root.querySelector(`[name=${n}]`)?.value.trim();
+    try {
+      if (t.hasAttribute('data-connect')) {
+        if (!q('cid') || !q('sec')) return msg('Pega el Client ID y el Client Secret.');
+        await store.set('strava', { ...c, clientId: q('cid'), clientSecret: q('sec') });
+        location.href = await strava.authorizeURL();
+      }
+      if (t.hasAttribute('data-code')) {
+        if (q('cid') && q('sec')) await store.set('strava', { ...c, clientId: q('cid'), clientSecret: q('sec') });
+        await strava.exchangeCode(q('code'));
+        return stravaScreen('Strava conectado. Sincronizando tus últimas salidas…').then(runSync);
+      }
+      if (t.hasAttribute('data-sync')) return runSync();
+      if (t.hasAttribute('data-off') && confirm('¿Desconectar Strava? Las actividades ya importadas se quedan.')) { await strava.disconnect(); stravaScreen(); }
+    } catch (err) { msg(err.message || 'No se pudo conectar con Strava.'); }
+  });
+}
+
+async function runSync() {
+  const m = root.querySelector('.msg');
+  try {
+    const n = await strava.sync(await store.get('profile'), (i, t) => { if (m) m.textContent = `Importando ${i} de ${t}…`; });
+    stravaScreen(n ? `${n} salida${n > 1 ? 's' : ''} importada${n > 1 ? 's' : ''} de Strava.` : 'No hay salidas nuevas en Strava.');
+  } catch (err) { if (m) m.textContent = err.message; }
+}
+
+// Vuelta de la autorización de Strava (?code=…&state=mybike).
+async function stravaReturn() {
+  const q = new URLSearchParams(location.search);
+  if (q.get('state') !== 'mybike') return false;
+  history.replaceState(null, '', location.pathname);
+  if (q.get('error')) { stravaScreen('Has cancelado la autorización en Strava.'); return true; }
+  const c = await strava.getConf();
+  if (!c.clientSecret) {   // Se abrió en Safari, fuera de la app instalada: el código se pega a mano.
+    show(`<section class="welcome"><h1>Casi está</h1><p class="sub">Strava se ha abierto fuera de la app. Copia este código, vuelve a MyBike → Perfil → Strava y pégalo en "¿Te ha dado un código?".</p>
+      <div class="card"><b style="word-break:break-all">${q.get('code')}</b></div><button class="btn wide" data-copy>Copiar código</button></section>`,
+      e => { if (e.target.closest('[data-copy]')) navigator.clipboard?.writeText(q.get('code')).then(() => alert('Código copiado.')); });
+    return true;
+  }
+  try { await strava.exchangeCode(q.get('code')); stravaScreen('Strava conectado. Sincronizando tus últimas salidas…').then(runSync); }
+  catch (err) { stravaScreen(err.message); }
+  return true;
+}
+
+async function autoSync() {
+  const c = await strava.getConf();
+  if (!c.refresh || (c.lastSync && Date.now() - Date.parse(c.lastSync) < 36e5)) return;
+  try { return await strava.sync(await store.get('profile')); } catch { return 0; }
+}
+
 async function start() {
+  if (await stravaReturn()) return;
   const draft = await store.get('onboardingDraft');
   const profile = await store.get('profile');
   if (draft) return onboarding();
-  if (profile) return go('today');
+  if (profile) { autoSync().then(n => n && document.querySelector('.tabbar .on')?.click()); return go('today'); }
   welcome();
 }
 
