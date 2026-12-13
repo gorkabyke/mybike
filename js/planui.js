@@ -7,6 +7,7 @@ import { parse } from './chat.js';
 import { availOf } from './profile.js';
 import { getActivities, statusOf, statusBadge, logActivity } from './progress.js';
 import { exportSession } from './export.js';
+import { routesScreen } from './routes.js';
 
 const W = id => WORKOUTS[id];
 const kindDot = id => `<i class="dot" style="background:${KINDS[W(id).kind].color}"></i>`;
@@ -62,10 +63,11 @@ export async function today(profile) {
       <h1>${fmtDate(t, { weekday: 'long', day: 'numeric', month: 'long' })}</h1>
       ${head}
       ${todays.length ? todays.map(s => sessionCard(s, profile, true, acts)).join('') : '<div class="card"><b>Día de descanso</b><p class="muted">Descansar también es entrenar: aquí se asimila el trabajo.</p></div>'}
-      <button class="btn wide" data-log>Registrar entreno</button>
+      <div class="actions"><button class="btn ghost" data-route>Crear ruta</button><button class="btn ghost" data-log>Registrar entreno</button></div>
       ${next ? `<h2 class="sec">Próxima sesión</h2>${sessionCard(next, profile, false, acts)}` : ''}
     </section>`, e => {
     if (e.target.closest('[data-log]')) return logActivity(profile, t, () => today(profile));
+    if (e.target.closest('[data-route]')) return routesScreen(profile, todays.find(s => !s.indoor) ?? null, () => today(profile));
     openSession(e, profile, () => today(profile));
   }, 'today');
 }
@@ -161,7 +163,8 @@ export async function sessionDetail(date, profile, back) {
         <td class="num">${target(r, profile)}</td></tr>`).join('')}</tbody></table></div>
       <div class="card"><h2>Consejos</h2><p>${w.tips}</p></div>
       ${w.climb ? '<p class="muted center small">En la fase de rutas, MyBike te buscará un puerto para esta sesión.</p>' : ''}
-      ${s.date <= todayISO() ? '<button class="btn wide" data-log>Registrar este entreno</button>' : ''}
+      ${!s.indoor && s.id !== 'event' ? '<button class="btn wide" data-route>Crear ruta para esta sesión</button>' : ''}
+      ${s.date <= todayISO() ? '<button class="btn ghost wide" data-log>Registrar este entreno</button>' : ''}
       ${s.id !== 'event' ? `<div class="card"><h2>Mover a otro día de la semana</h2><div class="chips">${weekDates(s.week.start).map(d =>
         `<button class="chip${d === s.date ? ' on' : ''}" data-move="${d}">${fmtDate(d, { weekday: 'short', day: 'numeric' })}</button>`).join('')}</div>
         <p class="muted small">Si ese día ya tiene sesión, se intercambian.</p></div>
@@ -170,6 +173,7 @@ export async function sessionDetail(date, profile, back) {
     </section>`, async e => {
     if (e.target.closest('[data-back]')) return back();
     if (e.target.closest('[data-log]')) return logActivity(profile, s.date, () => sessionDetail(date, profile, back));
+    if (e.target.closest('[data-route]')) return routesScreen(profile, s, () => sessionDetail(date, profile, back));
     const ex = e.target.closest('[data-exp]');
     if (ex) return exportSession(ex.dataset.exp, s, w, blocks, profile).catch(() => alert('No se pudo exportar la sesión.'));
     const mv = e.target.closest('[data-move]');

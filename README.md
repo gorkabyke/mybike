@@ -8,3 +8,4 @@ Fase 2b: mover sesiones, calendario mensual y exportación .FIT / .ZWO.
 Plan flexible: disponibilidad por día, chat para ajustar semanas y reequilibrio de carga.
 Fase 3a: registro de entrenos (.FIT, .GPX, manual), cumplimiento, forma/fatiga/frescura, curva de potencia.
 Fase 3b: conexión con Strava (claves solo en el dispositivo) y sincronización automática.
+Fase 4a: mapa (MapLibre + OpenFreeMap), rutas circulares por sesión con BRouter, perfil y GPX.
