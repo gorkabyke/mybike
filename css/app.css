@@ -158,3 +158,7 @@ input:focus { border-color: var(--accent); }
 .routebar .btn { flex: 0 0 auto; }
 .routebar .inp-unit { flex: 1; }
 .card.session.sel { border-color: var(--accent); }
+.pchart { position: relative; }
+.pchart span { position: absolute; top: 2px; transform: translateX(-50%); font-size: 11px; font-weight: 700; pointer-events: none; }
+.favbtn { margin-top: 0; }
+.routebar input[name=favname] { flex: 1; }

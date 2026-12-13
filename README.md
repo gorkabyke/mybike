@@ -9,3 +9,4 @@ Plan flexible: disponibilidad por día, chat para ajustar semanas y reequilibrio
 Fase 3a: registro de entrenos (.FIT, .GPX, manual), cumplimiento, forma/fatiga/frescura, curva de potencia.
 Fase 3b: conexión con Strava (claves solo en el dispositivo) y sincronización automática.
 Fase 4a: mapa (MapLibre + OpenFreeMap), rutas circulares por sesión con BRouter, perfil y GPX.
+Fase 4b: detección de puertos, rutas alrededor de un puerto o de un llano según la sesión y rutas favoritas.

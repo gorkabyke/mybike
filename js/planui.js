@@ -162,7 +162,6 @@ export async function sessionDetail(date, profile, back) {
         <td>${r.n > 1 ? `${r.n} × ` : ''}${r.min < 1 ? `${Math.round(r.min * 60)} s` : hm(Math.round(r.min))} · ${r.label}</td>
         <td class="num">${target(r, profile)}</td></tr>`).join('')}</tbody></table></div>
       <div class="card"><h2>Consejos</h2><p>${w.tips}</p></div>
-      ${w.climb ? '<p class="muted center small">En la fase de rutas, MyBike te buscará un puerto para esta sesión.</p>' : ''}
       ${!s.indoor && s.id !== 'event' ? '<button class="btn wide" data-route>Crear ruta para esta sesión</button>' : ''}
       ${s.date <= todayISO() ? '<button class="btn ghost wide" data-log>Registrar este entreno</button>' : ''}
       ${s.id !== 'event' ? `<div class="card"><h2>Mover a otro día de la semana</h2><div class="chips">${weekDates(s.week.start).map(d =>
