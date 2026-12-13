@@ -3,6 +3,7 @@ import * as store from './store.js';
 import { show, fmtDate, todayISO, hm } from './ui.js';
 import { WORKOUTS, KINDS, buildSession, metrics, target, zoneOf, ZONE_COLORS } from './workouts.js';
 import { generatePlan, PHASES } from './plan.js';
+import { exportSession } from './export.js';
 
 const W = id => WORKOUTS[id];
 const kindDot = id => `<i class="dot" style="background:${KINDS[W(id).kind].color}"></i>`;
@@ -57,6 +58,22 @@ export async function today(profile) {
     </section>`, e => openSession(e, profile, () => today(profile)), 'today');
 }
 
+const weekDates = start => Array.from({ length: 7 }, (_, i) => addDaysISO(start, i));
+const isHard = id => ['tempo', 'thr', 'hi', 'test'].includes(WORKOUTS[id].kind) || id.startsWith('long');
+
+// Mueve una sesión dentro de su semana (intercambia si el destino está ocupado) y avisa si quedan dos días duros seguidos.
+async function moveSession(from, to) {
+  const plan = await store.get('plan');
+  const wk = plan.weeks.find(w => w.sessions.some(x => x.date === from));
+  const a = wk.sessions.find(x => x.date === from), b = wk.sessions.find(x => x.date === to);
+  a.date = to; if (b) b.date = from;
+  wk.sessions.sort((x, y) => x.date.localeCompare(y.date));
+  await store.set('plan', plan);
+  const hard = wk.sessions.filter(x => isHard(x.id)).map(x => x.date);
+  const pair = hard.find(d => hard.includes(addDaysISO(d, 1)));
+  return pair ? `Aviso: el ${fmtDate(pair, { weekday: 'long' })} y el día siguiente quedan dos sesiones exigentes seguidas. Si puedes, deja un día suave entre ellas.` : null;
+}
+
 const addDaysISO = (d, n) => { const x = new Date(d + 'T12:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
 
 function openSession(e, profile, back) {
@@ -78,6 +95,7 @@ export async function planView(profile, weekIdx) {
   show(`<section>
       <p class="kicker">Plan</p>
       <h1>${plan.goal === 'event' ? 'Hacia tu evento' : 'Tu plan'}</h1>
+      <div class="seg"><button class="on">Semana</button><button data-month>Mes</button></div>
       <div class="loadbars">${bars.map(b => `<button data-week="${b.i}" class="${b.i === weekIdx ? 'on' : ''} ph-${b.phase}" style="height:${Math.max(8, b.tss / maxT * 56)}px" aria-label="Semana ${b.i + 1}"></button>`).join('')}</div>
       <div class="weeknav">
         <button class="btn ghost" data-week="${weekIdx - 1}" ${weekIdx === 0 ? 'disabled' : ''}>‹</button>
@@ -89,6 +107,7 @@ export async function planView(profile, weekIdx) {
       <button class="btn ghost wide" data-regen>Regenerar el plan</button>
       <p class="muted center small">Se crea de nuevo a partir de tu perfil actual.</p>
     </section>`, async e => {
+    if (e.target.closest('[data-month]')) return monthView(profile, w.start.slice(0, 7));
     const wk = e.target.closest('[data-week]');
     if (wk && !wk.disabled) return planView(profile, +wk.dataset.week);
     if (e.target.closest('[data-regen]')) {
@@ -129,5 +148,55 @@ export async function sessionDetail(date, profile, back) {
         <td class="num">${target(r, profile)}</td></tr>`).join('')}</tbody></table></div>
       <div class="card"><h2>Consejos</h2><p>${w.tips}</p></div>
       ${w.climb ? '<p class="muted center small">En la fase de rutas, MyBike te buscará un puerto para esta sesión.</p>' : ''}
-    </section>`, e => { if (e.target.closest('[data-back]')) back(); });
+      ${s.id !== 'event' ? `<div class="card"><h2>Mover a otro día de la semana</h2><div class="chips">${weekDates(s.week.start).map(d =>
+        `<button class="chip${d === s.date ? ' on' : ''}" data-move="${d}">${fmtDate(d, { weekday: 'short', day: 'numeric' })}</button>`).join('')}</div>
+        <p class="muted small">Si ese día ya tiene sesión, se intercambian.</p></div>
+      <div class="actions"><button class="btn ghost" data-exp="fit">Exportar .FIT</button><button class="btn ghost" data-exp="zwo">Exportar .ZWO</button></div>
+      <p class="muted center small">.FIT: entreno estructurado para Garmin o Wahoo · .ZWO: Zwift, MyWhoosh y otras apps de rodillo</p>` : ''}
+    </section>`, async e => {
+    if (e.target.closest('[data-back]')) return back();
+    const ex = e.target.closest('[data-exp]');
+    if (ex) return exportSession(ex.dataset.exp, s, w, blocks, profile).catch(() => alert('No se pudo exportar la sesión.'));
+    const mv = e.target.closest('[data-move]');
+    if (mv && mv.dataset.move !== s.date) {
+      const warn = await moveSession(s.date, mv.dataset.move);
+      if (warn) alert(warn);
+      sessionDetail(mv.dataset.move, profile, back);
+    }
+  });
+}
+
+// Calendario mensual: cuadrícula de lunes a domingo con la sesión de cada día.
+export async function monthView(profile, ym) {
+  const plan = await ensurePlan(profile);
+  ym ??= (todayISO() < plan.start ? plan.start : todayISO()).slice(0, 7);
+  const byDate = Object.fromEntries(allSessions(plan).map(x => [x.date, x]));
+  const first = ym + '-01';
+  const startIdx = (new Date(first + 'T12:00:00Z').getUTCDay() + 6) % 7;
+  const gridStart = addDaysISO(first, -startIdx);
+  const t = todayISO();
+  const shift = n => { const d = new Date(first + 'T12:00:00Z'); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 7); };
+  const cells = Array.from({ length: 42 }, (_, i) => addDaysISO(gridStart, i));
+  const rows = cells.slice(35).every(d => d.slice(0, 7) !== ym) ? cells.slice(0, 35) : cells;
+  show(`<section>
+      <p class="kicker">Plan</p>
+      <h1>${plan.goal === 'event' ? 'Hacia tu evento' : 'Tu plan'}</h1>
+      <div class="seg"><button data-weekview>Semana</button><button class="on">Mes</button></div>
+      <div class="weeknav">
+        <button class="btn ghost" data-ym="${shift(-1)}">‹</button>
+        <div><b>${fmtDate(first, { month: 'long', year: 'numeric' })}</b></div>
+        <button class="btn ghost" data-ym="${shift(1)}">›</button>
+      </div>
+      <div class="month">${['L', 'M', 'X', 'J', 'V', 'S', 'D'].map(d => `<span class="mh">${d}</span>`).join('')}
+        ${rows.map(d => { const x = byDate[d];
+          return `<button class="mc${d.slice(0, 7) !== ym ? ' out' : ''}${d === t ? ' today' : ''}" ${x ? `data-session="${d}"` : 'disabled'}>
+            <span>${+d.slice(8)}</span>${x ? `<i style="background:${KINDS[W(x.id).kind].color}"></i><small>${hm(x.min)}</small>` : ''}</button>`; }).join('')}
+      </div>
+      <div class="legend">${Object.values(KINDS).map(k => `<span><i class="dot" style="background:${k.color}"></i>${k.name}</span>`).join('')}</div>
+    </section>`, e => {
+    if (e.target.closest('[data-weekview]')) return planView(profile);
+    const m = e.target.closest('[data-ym]');
+    if (m) return monthView(profile, m.dataset.ym);
+    openSession(e, profile, () => monthView(profile, ym));
+  }, 'plan');
 }

@@ -101,3 +101,20 @@ input:focus { border-color: var(--accent); }
 .weeknav > div { flex: 1; text-align: center; display: flex; flex-direction: column; }
 .weeknav .btn { padding: 10px 16px; }
 .weeknav .btn:disabled { opacity: .3; }
+
+/* Fase 2b: calendario mensual */
+.seg { display: flex; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 3px; margin-top: 12px; }
+.seg button { flex: 1; font: inherit; font-size: 14px; color: var(--muted); background: none; border: 0; border-radius: 8px; padding: 7px; }
+.seg button.on { background: var(--line); color: var(--text); font-weight: 600; }
+.month { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin-top: 8px; }
+.mh { text-align: center; color: var(--muted); font-size: 12px; padding-bottom: 2px; }
+.mc { aspect-ratio: .8; font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+  display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 3px; padding: 5px 2px; }
+.mc span { font-size: 13px; }
+.mc i { width: 70%; height: 5px; border-radius: 3px; }
+.mc small { font-size: 10px; color: var(--muted); }
+.mc.out { opacity: .35; }
+.mc.today { border-color: var(--accent); }
+.mc:disabled { background: transparent; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 14px; font-size: 12px; color: var(--muted); }
+.legend span { display: flex; align-items: center; gap: 6px; }
