@@ -5,6 +5,7 @@ import { WORKOUTS, KINDS, buildSession, metrics, target, zoneOf, ZONE_COLORS } f
 import { generatePlan, PHASES, DAY_KEYS, weekStartOf } from './plan.js';
 import { parse } from './chat.js';
 import { availOf } from './profile.js';
+import { getActivities, statusOf, statusBadge, logActivity } from './progress.js';
 import { exportSession } from './export.js';
 
 const W = id => WORKOUTS[id];
@@ -22,11 +23,11 @@ export async function ensurePlan(profile, mode) {
 
 const allSessions = plan => plan.weeks.flatMap(w => w.sessions.map(s => ({ ...s, week: w })));
 
-function sessionCard(s, p, big = false) {
+function sessionCard(s, p, big = false, acts = []) {
   const m = metrics(buildSession(s.id, s.min));
   return `<button class="card session${big ? ' big' : ''}" data-session="${s.date}">
     <span class="muted small">${fmtDate(s.date, { weekday: 'long', day: 'numeric', month: 'short' })}${s.indoor ? ' · rodillo' : ''}</span>
-    <b>${kindDot(s.id)}${W(s.id).name}</b>
+    <b>${kindDot(s.id)}${W(s.id).name}</b>${statusBadge(statusOf(s, acts))}
     <span class="muted">${hm(m.min)} · TSS ${m.tss} · IF ${m.IF.toFixed(2)}</span>
     ${big ? chart(buildSession(s.id, s.min)) : ''}
   </button>`;
@@ -47,6 +48,7 @@ function chart(blocks) {
 
 export async function today(profile) {
   const plan = await ensurePlan(profile);
+  const acts = await getActivities();
   const t = todayISO();
   const ss = allSessions(plan);
   const todays = ss.filter(s => s.date === t);
@@ -59,9 +61,13 @@ export async function today(profile) {
       <p class="kicker">Hoy</p>
       <h1>${fmtDate(t, { weekday: 'long', day: 'numeric', month: 'long' })}</h1>
       ${head}
-      ${todays.length ? todays.map(s => sessionCard(s, profile, true)).join('') : '<div class="card"><b>Día de descanso</b><p class="muted">Descansar también es entrenar: aquí se asimila el trabajo.</p></div>'}
-      ${next ? `<h2 class="sec">Próxima sesión</h2>${sessionCard(next, profile)}` : ''}
-    </section>`, e => openSession(e, profile, () => today(profile)), 'today');
+      ${todays.length ? todays.map(s => sessionCard(s, profile, true, acts)).join('') : '<div class="card"><b>Día de descanso</b><p class="muted">Descansar también es entrenar: aquí se asimila el trabajo.</p></div>'}
+      <button class="btn wide" data-log>Registrar entreno</button>
+      ${next ? `<h2 class="sec">Próxima sesión</h2>${sessionCard(next, profile, false, acts)}` : ''}
+    </section>`, e => {
+    if (e.target.closest('[data-log]')) return logActivity(profile, t, () => today(profile));
+    openSession(e, profile, () => today(profile));
+  }, 'today');
 }
 
 const weekDates = start => Array.from({ length: 7 }, (_, i) => addDaysISO(start, i));
@@ -89,6 +95,7 @@ function openSession(e, profile, back) {
 
 export async function planView(profile, weekIdx) {
   const plan = await ensurePlan(profile);
+  const acts = await getActivities();
   const t = todayISO();
   if (weekIdx == null) weekIdx = Math.max(0, plan.weeks.findIndex(w => t < addDaysISO(w.start, 7)));
   const w = plan.weeks[weekIdx];
@@ -109,7 +116,7 @@ export async function planView(profile, weekIdx) {
           <span class="muted small">${fmtDate(w.start, { day: 'numeric', month: 'short' })} · ${hm(totals.min)} · TSS ${totals.tss}</span></div>
         <button class="btn ghost" data-week="${weekIdx + 1}" ${weekIdx === plan.weeks.length - 1 ? 'disabled' : ''}>›</button>
       </div>
-      ${w.sessions.map(s => sessionCard(s, profile)).join('')}
+      ${w.sessions.map(s => sessionCard(s, profile, false, acts)).join('')}
       <button class="btn ghost wide" data-regen>Regenerar el plan</button>
       <p class="muted center small">Se crea de nuevo a partir de tu perfil actual.</p>
     </section>`, async e => {
@@ -140,7 +147,7 @@ export async function sessionDetail(date, profile, back) {
       <button class="back" data-back>‹ Volver</button>
       <p class="kicker">${KINDS[w.kind].name}</p>
       <h1>${w.name}</h1>
-      <p class="muted">${fmtDate(s.date, { weekday: 'long', day: 'numeric', month: 'long' })}${s.indoor ? ' · rodillo' : ''}</p>
+      <p class="muted">${fmtDate(s.date, { weekday: 'long', day: 'numeric', month: 'long' })}${s.indoor ? ' · rodillo' : ''} ${statusBadge(statusOf(s, await getActivities()))}</p>
       <div class="grid three">
         <div class="card stat"><span>Duración</span><b>${hm(m.min)}</b></div>
         <div class="card stat"><span>TSS</span><b>${m.tss}</b></div>
@@ -154,6 +161,7 @@ export async function sessionDetail(date, profile, back) {
         <td class="num">${target(r, profile)}</td></tr>`).join('')}</tbody></table></div>
       <div class="card"><h2>Consejos</h2><p>${w.tips}</p></div>
       ${w.climb ? '<p class="muted center small">En la fase de rutas, MyBike te buscará un puerto para esta sesión.</p>' : ''}
+      ${s.date <= todayISO() ? '<button class="btn wide" data-log>Registrar este entreno</button>' : ''}
       ${s.id !== 'event' ? `<div class="card"><h2>Mover a otro día de la semana</h2><div class="chips">${weekDates(s.week.start).map(d =>
         `<button class="chip${d === s.date ? ' on' : ''}" data-move="${d}">${fmtDate(d, { weekday: 'short', day: 'numeric' })}</button>`).join('')}</div>
         <p class="muted small">Si ese día ya tiene sesión, se intercambian.</p></div>
@@ -161,6 +169,7 @@ export async function sessionDetail(date, profile, back) {
       <p class="muted center small">.FIT: entreno estructurado para Garmin o Wahoo · .ZWO: Zwift, MyWhoosh y otras apps de rodillo</p>` : ''}
     </section>`, async e => {
     if (e.target.closest('[data-back]')) return back();
+    if (e.target.closest('[data-log]')) return logActivity(profile, s.date, () => sessionDetail(date, profile, back));
     const ex = e.target.closest('[data-exp]');
     if (ex) return exportSession(ex.dataset.exp, s, w, blocks, profile).catch(() => alert('No se pudo exportar la sesión.'));
     const mv = e.target.closest('[data-move]');

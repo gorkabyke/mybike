@@ -134,3 +134,19 @@ input:focus { border-color: var(--accent); }
 .composer { display: flex; gap: 8px; }
 .composer input { flex: 1; }
 .composer .btn { flex: 0 0 auto; padding: 13px 16px; }
+
+/* Fase 3a: registro y progreso */
+.tabbar button { flex: 0 1 100px; font-size: 11px; }
+.st { display: inline-block; font-size: 12px; font-weight: 600; border-radius: 999px; padding: 2px 9px; margin-left: 4px; vertical-align: middle; }
+.st.ok { background: rgba(54,194,138,.16); color: #36c28a; } .st.warn { background: rgba(242,193,78,.16); color: #f2c14e; } .st.bad { background: rgba(255,93,93,.14); color: #ff7d7d; }
+.card.session .st { align-self: flex-start; margin: 2px 0 0; }
+.chart.load { height: 140px; }
+.chart.load path { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.l-ctl { stroke: #5aa0ff; } .l-atl { stroke: #ff5a5a; opacity: .8; } .l-tsb { stroke: #f2c14e; opacity: .8; }
+.zbar { display: flex; align-items: center; gap: 10px; margin: 6px 0; font-size: 14px; }
+.zbar span { width: 26px; color: var(--accent); font-weight: 700; }
+.zbar i { height: 10px; border-radius: 5px; background: var(--accent); min-width: 2px; }
+.zbar em { font-style: normal; color: var(--muted); font-size: 13px; }
+.chips.rpe .chip { width: 44px; text-align: center; padding: 10px 0; }
+.small-btn { display: inline-block; margin-top: 10px; padding: 9px 14px; font-size: 14px; flex: none; }
+.card input[name=notes] { margin-top: 12px; }

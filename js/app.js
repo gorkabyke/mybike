@@ -5,6 +5,7 @@ import { exportBackup, importBackup, backupAgeDays } from './backup.js';
 import { root, show, nav, fmtDate } from './ui.js';
 import { today, planView, ensurePlan, coach } from './planui.js';
 import { availOf } from './profile.js';
+import { progress } from './progress.js';
 
 const GOALS = Object.fromEntries(STEPS[4].fields[0].opts);
 const DAY_NAMES = { L: 'Lun', M: 'Mar', X: 'Mié', J: 'Jue', V: 'Vie', S: 'Sáb', D: 'Dom' };
@@ -166,6 +167,7 @@ async function go(tab) {
   if (tab === 'today') return today(p);
   if (tab === 'plan') return planView(p);
   if (tab === 'coach') return coach(p);
+  if (tab === 'progress') return progress(p);
   home();
 }
 nav.go = go;

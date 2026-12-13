@@ -6,3 +6,4 @@ Fase 1: app instalable, onboarding de 9 pasos, perfil con zonas, edición por se
 Fase 2a: biblioteca de 19 sesiones, plan por bloques, pantallas Hoy y Plan, detalle de sesión.
 Fase 2b: mover sesiones, calendario mensual y exportación .FIT / .ZWO.
 Plan flexible: disponibilidad por día, chat para ajustar semanas y reequilibrio de carga.
+Fase 3a: registro de entrenos (.FIT, .GPX, manual), cumplimiento, forma/fatiga/frescura, curva de potencia.
