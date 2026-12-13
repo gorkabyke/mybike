@@ -2,23 +2,14 @@ import * as store from './store.js';
 import { runOnboarding, STEPS } from './onboarding.js';
 import { buildProfile, LEVEL_NAMES } from './profile.js';
 import { exportBackup, importBackup, backupAgeDays } from './backup.js';
-
-const root = document.getElementById('app');
+import { root, show, nav, fmtDate } from './ui.js';
+import { today, planView, ensurePlan } from './planui.js';
 
 const GOALS = Object.fromEntries(STEPS[4].fields[0].opts);
 const DAY_NAMES = { L: 'Lun', M: 'Mar', X: 'Mié', J: 'Jue', V: 'Vie', S: 'Sáb', D: 'Dom' };
-const fmtDate = (d, o = { day: 'numeric', month: 'long', year: 'numeric' }) => new Date(d).toLocaleDateString('es-ES', o);
 
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone;
 const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent);
-
-// Cada pantalla pinta root y define su único manejador de clics.
-function show(html, onClick) {
-  root.innerHTML = html;
-  root.onclick = onClick;
-  root.oninput = null;
-  window.scrollTo(0, 0);
-}
 
 function zonesTable(zones, unit) {
   return `<table class="zones"><tbody>${zones.map(z => `
@@ -68,12 +59,11 @@ async function home() {
         <button class="btn ghost" data-go="edit">Editar perfil</button>
         <button class="btn ghost" data-go="backup">Copia de seguridad</button>
       </div>
-      <p class="muted center small">Plan de entrenamiento: próximamente (fase 2)</p>
     </section>`, e => {
     const go = e.target.closest('[data-go]')?.dataset.go;
     if (go === 'edit') editMenu();
     if (go === 'backup') backupScreen();
-  });
+  }, 'profile');
 }
 
 async function editMenu() {
@@ -95,7 +85,9 @@ async function editMenu() {
       return start();
     }
     runOnboarding(root, async a => {
-      await store.set('profile', buildProfile(a, p));
+      const np = buildProfile(a, p);
+      await store.set('profile', np);
+      if (confirm('Perfil guardado. ¿Regenerar el plan con tus nuevos datos?')) await ensurePlan(np, true);
       home();
     }, { only: +t.dataset.step, answers: p.answers, onCancel: editMenu });
   });
@@ -131,7 +123,7 @@ async function restore(file) {
   try {
     const date = await importBackup(file);
     alert(`Copia restaurada${date ? ` (del ${fmtDate(date)})` : ''}.`);
-    home();
+    go('today');
   } catch (err) {
     const m = root.querySelector('.msg');
     if (m) m.textContent = err.message; else alert(err.message);
@@ -153,8 +145,10 @@ function welcome() {
 
 function onboarding() {
   runOnboarding(root, async answers => {
-    await store.set('profile', buildProfile(answers, await store.get('profile')));
-    home();
+    const np = buildProfile(answers, await store.get('profile'));
+    await store.set('profile', np);
+    await ensurePlan(np, true);
+    go('today');
   });
 }
 
@@ -162,9 +156,17 @@ async function start() {
   const draft = await store.get('onboardingDraft');
   const profile = await store.get('profile');
   if (draft) return onboarding();
-  if (profile) return home();
+  if (profile) return go('today');
   welcome();
 }
+
+async function go(tab) {
+  const p = await store.get('profile');
+  if (tab === 'today') return today(p);
+  if (tab === 'plan') return planView(p);
+  home();
+}
+nav.go = go;
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 store.persist();

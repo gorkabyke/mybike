@@ -74,3 +74,30 @@ input:focus { border-color: var(--accent); }
 .welcome { text-align: center; padding-top: 12vh; }
 .welcome .logo { width: 96px; height: 96px; border-radius: 22px; }
 .welcome .sub { margin: 4px 0 28px; }
+
+/* Fase 2: pestañas, plan y sesiones */
+#app.with-tabs { padding-bottom: calc(env(safe-area-inset-bottom) + 90px); }
+.tabbar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; justify-content: center; gap: 8px;
+  background: rgba(15,17,21,.92); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  border-top: 1px solid var(--line); padding: 8px 12px calc(env(safe-area-inset-bottom) + 8px); }
+.tabbar button { flex: 0 1 140px; font: inherit; font-size: 12px; color: var(--muted); background: none; border: 0;
+  display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 4px; }
+.tabbar svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.tabbar button.on { color: var(--accent); }
+.sec { margin: 22px 0 0; }
+.card.session { display: flex; flex-direction: column; gap: 4px; width: 100%; text-align: left; font: inherit; color: var(--text); }
+.card.session b { font-size: 17px; display: flex; align-items: center; gap: 8px; }
+.card.session.big b { font-size: 22px; }
+.dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+.chart { width: 100%; height: 110px; display: block; margin-top: 8px; }
+.ftpline { stroke: var(--muted); stroke-dasharray: 3 3; stroke-width: .6; vector-effect: non-scaling-stroke; }
+.grid.three { grid-template-columns: repeat(3, 1fr); }
+.loadbars { display: flex; align-items: flex-end; gap: 3px; height: 60px; margin: 14px 0 4px; }
+.loadbars button { flex: 1; border: 0; border-radius: 3px 3px 0 0; padding: 0; opacity: .45; background: var(--muted); }
+.loadbars .ph-base { background: #36c28a; } .loadbars .ph-build { background: #f2c14e; }
+.loadbars .ph-peak, .loadbars .ph-consol { background: #ff8a3d; } .loadbars .ph-taper { background: #5aa0ff; }
+.loadbars button.on { opacity: 1; }
+.weeknav { display: flex; align-items: center; gap: 10px; margin: 10px 0 4px; }
+.weeknav > div { flex: 1; text-align: center; display: flex; flex-direction: column; }
+.weeknav .btn { padding: 10px 16px; }
+.weeknav .btn:disabled { opacity: .3; }
