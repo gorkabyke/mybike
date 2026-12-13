@@ -40,6 +40,7 @@ export function sessionNeed(session, profile) {
 }
 
 // ---------- BRouter (servidor público: una petición cada vez, o corta las que se solapan) ----------
+export const log = [];
 let queue = Promise.resolve();
 function brouter(points, profile = 'fastbike-lowtraffic') {
   const run = () => brouterNow(points, profile);
@@ -55,11 +56,11 @@ async function brouterNow(points, profile) {
     if (r.ok) {
       const f = (await r.json()).features[0], m = f.properties.messages ?? [];
       const iD = m[0]?.indexOf('Distance'), iT = m[0]?.indexOf('WayTags');
-      let urban = 0, traffic = 0;
-      for (const row of m.slice(1)) { const d = +row[iD] / 1000, t = row[iT] ?? ''; if (URBAN.test(t)) urban += d; if (TRAFFIC.test(t)) traffic += d; }
-      return { coords: f.geometry.coordinates, km: +f.properties['track-length'] / 1000, up: +f.properties['filtered ascend'], urban, traffic };
+      const segs = m.slice(1).map(row => { const t = row[iT] ?? ''; return [+row[0] / 1e6, +row[1] / 1e6, +row[iD] / 1000, URBAN.test(t), TRAFFIC.test(t)]; });
+      return { coords: f.geometry.coordinates, km: +f.properties['track-length'] / 1000, up: +f.properties['filtered ascend'], segs };
     }
     const txt = (await r.text()).slice(0, 160);
+    log.push(`${r.status} ${profile}: ${txt.slice(0, 80)}`);
     if (k < 2 && /watchdog|busy|timeout|overload/i.test(txt)) { await sleep(1500); continue; }
     if (profile !== 'fastbike' && k < 3 && !/not mapped|no route/i.test(txt)) { profile = 'fastbike'; continue; }
     throw new Error(txt || `BRouter ${r.status}`);
@@ -150,9 +151,10 @@ function exitPoints(roads, start, km) {
 
 // ---------- Candidatas ----------
 // Vuelta por puntos de paso. Cada punto se ajusta: a tus carreteras si las hay cerca; si no, a tierra firme.
-async function viaRoute(start, wps, roads) {
+async function viaRoute(start, wps, roads, cities = []) {
   const fixed = [];
-  for (const w of wps) {
+  for (const w0 of wps) {
+    const w = w0.keep ? w0 : outOfCity(cities, start, w0); if (!w) continue;
     const s = roads.pts.length ? nearestOn(roads.pts, w, 2.5) : null;
     const p = s ?? await toLand(start, w);
     if (p) fixed.push(p.map(v => +v.toFixed(5)));
@@ -160,26 +162,58 @@ async function viaRoute(start, wps, roads) {
   if (!fixed.length) throw new Error('Puntos de paso en el mar');
   return brouter([start, ...fixed, start]);
 }
-// Vuelta circular en una dirección, empezando por tu salida habitual de la ciudad hacia ese lado (si la hay).
-function loopWps(start, km, b, exits) {
-  const r = km / (2 * Math.PI) / 1.3, c = dest(start, b, r);
-  const wps = [1, 2, 3].map(k => dest(c, b + 180 + k * 90, r));
-  const ex = exits.filter(e => angDiff(bearing(start, e), b) < 60).sort((x, y) => angDiff(bearing(start, x), b) - angDiff(bearing(start, y), b))[0];
-  return ex ? [ex, ...wps] : wps;
+// Vuelta en una dirección. Si sales desde una ciudad, primero un tramo de salida (por donde sales en tus salidas
+// si las hay; si no, la salida más corta de la zona urbana) y la vuelta se dibuja ya fuera.
+function stemFor(start, b, cities, exits) {
+  const e = escapeKm(cities, start, b);
+  const ex = exits.filter(p => angDiff(bearing(start, p), b) < 50).sort((x, y) => angDiff(bearing(start, x), b) - angDiff(bearing(start, y), b))[0];
+  if (ex) return { e: Math.max(e, hav(start, ex)), pt: Object.assign([...ex], { keep: true }) };
+  return e > 0.5 ? { e, pt: dest(start, b, e + 1) } : { e: 0, pt: null };
 }
-function viaWps(start, P, km) {
-  const d = hav(start, P), b = bearing(start, P), mid = dest(start, b, d / 2);
-  const h = Math.sqrt(Math.max(0, (km / 1.3 / 4) ** 2 - (d / 2) ** 2)) || 0.5;
-  return [dest(mid, b + 90, h), P, dest(mid, b - 90, h)];
+function loopWps(start, km, b, cities, exits) {
+  const st = stemFor(start, b, cities, exits);
+  const L = km - 2 * st.e * 1.2;
+  if (L < km * 0.35) return null;
+  const r = L / (2 * Math.PI) / 1.3, c = dest(st.pt ?? start, b, r);
+  const ring = [1, 2, 3].map(k => dest(c, b + 180 + k * 90, r));
+  return st.pt ? [st.pt, ...ring, st.pt] : ring;
+}
+function viaWps(start, P, km, cities, exits) {
+  const b = bearing(start, P), st = stemFor(start, b, cities, exits), from = st.pt ?? start;
+  const d = hav(from, P), mid = dest(from, b, d / 2), L = km - 2 * st.e * 1.2;
+  const h = Math.sqrt(Math.max(0, (L / 1.3 / 4) ** 2 - (d / 2) ** 2)) || 0.5;
+  const core = [dest(mid, b + 90, h), Object.assign([...P], { keep: true }), dest(mid, b - 90, h)];
+  return st.pt ? [st.pt, ...core, st.pt] : core;
 }
 
-// Puertos de montaña de OpenStreetMap (nodos de carretera con mountain_pass=yes).
-async function osmPasses(start, radius) {
-  const q = `[out:json][timeout:10];node["mountain_pass"="yes"](around:${Math.round(radius * 1000)},${start[1]},${start[0]});out;`;
+// Ciudades y pueblos (para evitarlos) y puertos de montaña (nodos de carretera con mountain_pass=yes), de OpenStreetMap.
+async function osmAround(start, radius) {
+  const ar = `(around:${Math.round((radius + 15) * 1000)},${start[1]},${start[0]})`;
+  const q = `[out:json][timeout:12];(node["place"~"^(city|town)$"]${ar};node["mountain_pass"="yes"]${ar.replace(String(Math.round((radius + 15) * 1000)), String(Math.round(radius * 1000)))};);out;`;
   const r = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body: 'data=' + encodeURIComponent(q),
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: AbortSignal.timeout?.(9000) });
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: AbortSignal.timeout?.(12000) });
   if (!r.ok) throw new Error('overpass');
-  return (await r.json()).elements.map(n => ({ pos: [+n.lon.toFixed(5), +n.lat.toFixed(5)], name: n.tags?.name ?? null, pass: true }));
+  const els = (await r.json()).elements, cities = [], passes = [];
+  for (const n of els) {
+    const pos = [+n.lon.toFixed(5), +n.lat.toFixed(5)], t = n.tags ?? {};
+    if (t.mountain_pass === 'yes') passes.push({ pos, name: t.name ?? null, pass: true });
+    else { const pop = +String(t.population ?? '').replace(/\D/g, '') || (t.place === 'city' ? 150000 : 15000);
+      cities.push({ pos, name: t.name, r: t.place === 'city' || pop > 80000 ? Math.max(2.5, 2.2 * Math.sqrt(pop / 1e5)) : Math.max(0.8, 1.3 * Math.sqrt(pop / 1e5)) }); }
+  }
+  return { cities, passes };
+}
+const inCity = (cities, p) => cities.some(c => hav(c.pos, p) < c.r);
+// Km hasta salir de la zona urbana yendo en una dirección.
+function escapeKm(cities, start, b) {
+  for (let d = 0; d <= 25; d += 0.5) if (!inCity(cities, dest(start, b, d))) return d;
+  return 25;
+}
+// Saca un punto de paso de la ciudad empujándolo hacia fuera (máx. 6 km).
+function outOfCity(cities, start, p) {
+  if (!inCity(cities, p)) return p;
+  const b = bearing(start, p), d0 = hav(start, p);
+  for (let d = d0 + 0.5; d <= d0 + 6; d += 0.5) { const q = dest(start, b, d); if (!inCity(cities, q)) return q; }
+  return null;
 }
 
 // Añade altitud del relieve a una línea sin ella (salidas de Strava).
@@ -191,9 +225,10 @@ const routeKm = c => c.reduce((s, p, i) => i ? s + hav(c[i - 1], p) : 0, 0);
 const routeUp = c => { let u = 0; for (let i = 1; i < c.length; i++) u += Math.max(0, c[i][2] - c[i - 1][2]); return u; };
 
 // Fracción de la ruta que repite carretera en sentido contrario (idas y vueltas por el mismo sitio).
-function overlap(coords) {
+function overlap(coords, skip = () => false) {
   const seen = new Map(), step = Math.max(1, Math.floor(coords.length / 600)); let rep = 0, n = 0;
   for (let i = 0; i < coords.length; i += step) {
+    if (skip(coords[i])) continue;
     const k = cellOf(coords[i]); n++;
     if (seen.has(k) && i - seen.get(k) > 30 * step) rep++; else if (!seen.has(k)) seen.set(k, i);
   }
@@ -202,29 +237,38 @@ function overlap(coords) {
 
 // Analiza una ruta: subidas, llano, familiaridad, ciudad, tráfico y nota final.
 function evaluate(r, ctx) {
-  const { pref, need, km, roads } = ctx;
+  const { pref, need, km, roads, cities } = ctx;
   const climbs = detectClimbs(r.coords);
   const best = climbs.map(c => ({ c, t: climbMinutes(c, need.watts, need.kg) })).sort((a, b) => b.t - a.t)[0];
   const flats = pref === 'flat' ? detectFlats(r.coords) : [];
   const needKm = need.min / 60 * speedAt(need.watts, 0, need.kg);
   const step = Math.max(1, Math.floor(r.coords.length / 400));
   let fam = 0, n = 0; for (let i = 0; i < r.coords.length; i += step) { n++; if (roads.known(r.coords[i])) fam++; }
+  let cityKm = 0, urban = 0, traffic = 0;
+  for (const [lon, lat, d, u, t] of r.segs ?? []) { if (inCity(cities, [lon, lat])) cityKm += d; else if (u) urban += d; if (t) traffic += d; }
   const o = { ...r, climbs, climb: pref === 'climb' ? best?.c ?? null : null, climbMin: best ? Math.round(best.t) : 0,
-    flat: flats[0] ?? null, needKm, fam: roads.cells.size ? fam / n : 0, ovl: overlap(r.coords) };
-  const urbanF = (o.urban ?? 0) / o.km, trafficF = (o.traffic ?? 0) / o.km;
+    flat: flats[0] ?? null, needKm, fam: roads.cells.size ? fam / n : 0, ovl: overlap(r.coords, p => inCity(cities, p)), cityKm, urban, traffic };
+  // Km de ciudad que se pueden evitar: los que superan la salida más corta (ida y vuelta).
+  const extraCity = Math.max(0, cityKm - ctx.minCity) / o.km;
   const terrain = pref === 'climb' ? (o.climb ? Math.min(o.climbMin / Math.max(need.min, 5), 2) * 4 : 0)
     : pref === 'flat' ? Math.min((o.flat?.km ?? 0) / Math.max(needKm, 2), 2) * 4 : 0;
-  o.score = terrain + 4 * o.fam - 10 * urbanF - 10 * trafficF - 8 * o.ovl - 4 * Math.abs(o.km - km) / km;
+  o.score = terrain + 4 * o.fam - 12 * extraCity - 4 * urban / o.km - 12 * traffic / o.km - 8 * o.ovl - 4 * Math.abs(o.km - km) / km;
+  o.bad = extraCity > 0.25 || traffic / o.km > 0.2 || o.ovl > 0.35 || o.km > km * 1.5 || o.km < km * 0.6;
   o.fits = pref === 'climb' ? o.climbMin >= need.min * 0.8 : pref === 'flat' ? (o.flat?.km ?? 0) >= needKm * 0.8 : true;
   return o;
 }
 
 // ---------- Planificador ----------
-// tracks: salidas de Strava ({ name, km, poly }). onStep(texto) informa del progreso.
+// tracks: salidas de Strava ({ name, km, elev, poly }). onStep(texto) informa del progreso.
 export async function planRoutes(start, km, pref, need, tracks, onStep = () => {}) {
+  log.length = 0;
   const radius = Math.min(35, km * 0.45);
   const roads = myRoads(tracks, start, radius);
-  const ctx = { pref, need, km, roads };
+  onStep('Buscando ciudades y puertos cercanos…');
+  const { cities, passes } = await osmAround(start, radius).catch(() => ({ cities: [], passes: [] }));
+  const bearings0 = Array.from({ length: 12 }, (_, i) => i * 30);
+  const esc = bearings0.map(b => escapeKm(cities, start, b));
+  const ctx = { pref, need, km, roads, cities, minCity: 2.4 * Math.min(...esc) };
   const out = [];
 
   // 1. Tus salidas que salen de aquí y encajan en distancia y terreno.
@@ -233,57 +277,60 @@ export async function planRoutes(start, km, pref, need, tracks, onStep = () => {
   for (const t of mine) {
     try {
       const coords = await withElevation(t.pts);
-      out.push(evaluate({ coords, km: t.km || routeKm(coords), up: t.elev ?? routeUp(coords), own: t.name || 'Salida de Strava', urban: 0, traffic: 0 }, { ...ctx, roads: { known: () => true, cells: roads.cells } }));
+      out.push(evaluate({ coords, km: t.km || routeKm(coords), up: t.elev ?? routeUp(coords), own: t.name || 'Salida de Strava' }, { ...ctx, roads: { known: () => true, cells: roads.cells } }));
     } catch {}
   }
   const ownOk = out.filter(r => r.fits).sort((a, b) => b.score - a.score).slice(0, 2);
 
-  // 2. Rutas nuevas (máx. 6 peticiones, de una en una).
+  // 2. Rutas nuevas (de una en una: el servidor gratuito no admite varias a la vez).
   const exits = exitPoints(roads, start, km), jobs = [];
   if (pref === 'climb') {
-    const passes = await osmPasses(start, radius).catch(() => []);
-    // Cimas de las subidas de tus salidas: son puertos con carretera, y los conoces.
+    // Cimas de las subidas de tus salidas (puertos con carretera que conoces) y puertos de OpenStreetMap.
     const myTops = [];
     for (const t of roads.rides.slice(0, 40)) {
       try { const c = await withElevation(t.pts);
-        for (const cl of detectClimbs(c)) if (climbMinutes(cl, need.watts, need.kg) >= need.min) myTops.push({ pos: c[Math.min(c.length - 1, cl.to)].slice(0, 2), name: null, mine: true, t: climbMinutes(cl, need.watts, need.kg) });
+        for (const cl of detectClimbs(c)) { const tm = climbMinutes(cl, need.watts, need.kg);
+          if (tm >= need.min) myTops.push({ pos: c[Math.min(c.length - 1, cl.to)].slice(0, 2), name: null, mine: true, t: tm }); }
       } catch {}
     }
     const cands = [];
     for (const c of [...myTops.sort((a, b) => a.t - b.t), ...passes]) {
       const d = hav(start, c.pos);
-      if (d < 2 || d > km / 1.3 / 2 || cands.some(o => hav(o.pos, c.pos) < 3)) continue;
+      if (d < 2 || d > km / 1.3 / 2 || inCity(cities, c.pos) || cands.some(o => hav(o.pos, c.pos) < 3)) continue;
       cands.push(c); if (cands.length >= 4) break;
     }
     for (const c of cands) jobs.push(async () => {
-      const r = await viaRoute(start, viaWps(start, c.pos, km), roads);
-      const both = [r, reverse(r)].map(x => evaluate({ ...x, via: c }, ctx)).sort((a, b) => b.score - a.score);
-      return both[0];
+      const r = await viaRoute(start, viaWps(start, c.pos, km, cities, exits), roads, cities);
+      return [r, reverse(r)].map(x => evaluate({ ...x, via: c }, ctx)).sort((a, b) => b.score - a.score)[0];
     });
   }
-  // Vueltas en distintas direcciones; para series en llano, primero las direcciones con menos relieve.
-  let bearings = [0, 60, 120, 180, 240, 300].map(b => (b + Math.floor(Math.random() * 60)) % 360);
+  // Vueltas: primero las direcciones por las que se sale antes de la ciudad (y, si tienes salidas, hacia donde sueles ir).
+  let order = bearings0.map((b, i) => ({ b: (b + Math.floor(Math.random() * 20)) % 360, e: esc[i], rough: 0 }));
   if (pref !== 'any') try {
-    const r0 = km / (2 * Math.PI) / 1.3;
-    const rings = bearings.map(b => { const c = dest(start, b, r0); return Array.from({ length: 18 }, (_, k) => dest(c, k * 20, r0)); });
+    const rings = order.map(o => { const st = stemFor(start, o.b, cities, exits), r0 = Math.max(3, (km - 2 * st.e * 1.2) / (2 * Math.PI) / 1.3), c = dest(st.pt ?? start, o.b, r0);
+      return Array.from({ length: 12 }, (_, k) => dest(c, k * 30, r0)); });
     const e = await elevations(rings.flat());
-    const rough = rings.map((ring, i) => ring.reduce((s, _, k) => s + Math.abs(e[i * 18 + k] - e[i * 18 + (k + 1) % 18]), 0));
-    bearings = bearings.map((b, i) => [b, rough[i]]).sort((a, b) => pref === 'flat' ? a[1] - b[1] : b[1] - a[1]).map(x => x[0]);
+    order.forEach((o, i) => { o.rough = rings[i].reduce((s, _, k) => s + Math.abs(e[i * 12 + k] - e[i * 12 + (k + 1) % 12]), 0); if (rings[i].filter((_, k) => e[i * 12 + k] <= 2).length > 3) o.e += 50; });
   } catch {}
-  // Si tienes salidas, se prioriza ir hacia donde sueles ir.
-  if (exits.length) bearings.sort((a, b) => Math.min(...exits.map(e => angDiff(bearing(start, e), a))) - Math.min(...exits.map(e => angDiff(bearing(start, e), b))));
-  for (const b of bearings) jobs.push(async () => evaluate(await viaRoute(start, loopWps(start, km, b, exits), roads), ctx));
+  const fam = b => exits.length ? Math.min(...exits.map(p => angDiff(bearing(start, p), b))) / 30 : 0;
+  const key = o => o.e + fam(o.b) + (pref === 'flat' ? o.rough / 400 : pref === 'climb' ? -o.rough / 400 : 0);
+  order.sort((a, b) => key(a) - key(b));
+  // Direcciones variadas: no dos casi iguales.
+  const picked = [];
+  for (const o of order) if (!picked.some(p => angDiff(p.b, o.b) < 50)) picked.push(o);
+  for (const o of picked) jobs.push(async () => { const w = loopWps(start, km, o.b, cities, exits); if (!w) throw new Error('lejos');
+    return evaluate(await viaRoute(start, w, roads, cities), ctx); });
 
-  const fresh = [], budget = pref === 'climb' ? 6 : 5;
-  for (const [i, job] of jobs.slice(0, budget).entries()) {
-    onStep(`Calculando ruta ${i + 1} de ${Math.min(budget, jobs.length)}…`);
-    try { fresh.push(await job()); } catch {}
-    if (fresh.filter(r => r.fits && r.score > 0).length >= 4) break;
+  const fresh = [], budget = 6, t0 = Date.now();
+  for (const [i, job] of jobs.entries()) {
+    if (i >= budget + 3 || Date.now() - t0 > 24000) break;
+    onStep(`Calculando ruta ${fresh.length + 1}…`);
+    try { const r = await job(); fresh.push(r); } catch (e) { log.push('job: ' + e.message); }
+    if (fresh.filter(r => !r.bad && r.fits).length >= 3 || fresh.length >= budget) break;
   }
   if (!ownOk.length && !fresh.length) throw new Error('No se pudo calcular ninguna ruta. Comprueba la conexión o prueba otro punto de salida.');
-  // Descarta las nuevas que son claramente malas (mucha ciudad, tráfico o ida y vuelta) si hay alternativas.
-  const good = fresh.filter(r => r.urban / r.km < 0.35 && r.traffic / r.km < 0.25 && r.ovl < 0.35);
-  const pool = (good.length >= 2 ? good : fresh).sort((a, b) => (b.fits - a.fits) || b.score - a.score);
+  const good = fresh.filter(r => !r.bad);
+  const pool = (good.length ? good : fresh).sort((a, b) => (b.fits - a.fits) || b.score - a.score);
   // Tus salidas van primero, salvo que una ruta nueva sea claramente mejor.
   const ownBest = ownOk.length ? Math.max(...ownOk.map(o => o.score)) : -Infinity;
   const better = pool.filter(r => r.score > ownBest + 2);
