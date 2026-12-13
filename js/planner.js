@@ -41,7 +41,7 @@ export function sessionNeed(session, profile) {
 }
 
 // ---------- BRouter (servidor público: una petición cada vez, o corta las que se solapan) ----------
-export const log = [];
+export const log = [], debug = {};
 let queue = Promise.resolve();
 const legCache = new Map();
 // Servicio de rutas: OpenRouteService si hay clave (más fiable); si falla o no hay clave, BRouter.
@@ -369,6 +369,7 @@ export async function planRoutes(start, km, pref, need, tracks, onStep = () => {
     if (fresh.filter(r => !r.bad && r.fits).length >= 3 || fresh.length >= budget) break;
   }
   if (!ownOk.length && !fresh.length) throw new Error('No se pudo calcular ninguna ruta. Comprueba la conexión o prueba otro punto de salida.');
+  debug.fresh = fresh; debug.jobs = jobs.length;
   const good = fresh.filter(r => !r.bad);
   const pool = (good.length ? good : fresh).sort((a, b) => (b.fits - a.fits) || b.score - a.score);
   // Tus salidas van primero, salvo que una ruta nueva sea claramente mejor.
