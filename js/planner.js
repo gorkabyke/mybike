@@ -43,9 +43,24 @@ export function sessionNeed(session, profile) {
 // ---------- BRouter (servidor público: una petición cada vez, o corta las que se solapan) ----------
 export const log = [];
 let queue = Promise.resolve();
-function brouter(points, profile = 'fastbike-lowtraffic') {
-  const run = () => brouterNow(points, profile);
-  const p = queue.then(run, run); queue = p.catch(() => {}); return p;
+const legCache = new Map();
+// Ruta por varios puntos: se pide tramo a tramo (cálculos cortos que el servidor no corta) y se unen.
+async function brouter(points, profile = 'fastbike-lowtraffic') {
+  const out = { coords: [], km: 0, up: 0, segs: [] };
+  for (let i = 0; i < points.length - 1; i++) {
+    if (hav(points[i], points[i + 1]) < 0.05) continue;
+    const key = `${points[i]}|${points[i + 1]}|${profile}`;
+    if (!legCache.has(key)) {
+      const run = () => brouterNow([points[i], points[i + 1]], profile);
+      const p = queue.then(run, run); queue = p.catch(() => {});
+      legCache.set(key, p); p.catch(() => legCache.delete(key));
+    }
+    const leg = await legCache.get(key);
+    out.coords.push(...(out.coords.length ? leg.coords.slice(1) : leg.coords));
+    out.km += leg.km; out.up += leg.up; out.segs.push(...leg.segs);
+  }
+  if (!out.coords.length) throw new Error('Ruta vacía');
+  return out;
 }
 // Calles urbanas y carreteras con tráfico, a partir de las etiquetas de OpenStreetMap de cada tramo.
 const URBAN = /highway=(residential|living_street|pedestrian|service|footway|path|steps|cycleway)\b|maxspeed=(10|20|30)\b/;
@@ -62,8 +77,8 @@ async function brouterNow(points, profile) {
     }
     const txt = (await r.text()).slice(0, 160);
     log.push(`${r.status} ${profile}: ${txt.slice(0, 80)}`);
-    if (k < 2 && /watchdog|busy|timeout|overload/i.test(txt)) { await sleep(1500); continue; }
-    if (profile !== 'fastbike' && k < 3 && !/not mapped|no route/i.test(txt)) { profile = 'fastbike'; continue; }
+    if (k < 4 && /watchdog|busy|timeout|overload/i.test(txt)) { await sleep(800 + 700 * k); continue; }
+    if (profile !== 'fastbike' && k < 5 && !/not mapped|no route/i.test(txt)) { profile = 'fastbike'; continue; }
     throw new Error(txt || `BRouter ${r.status}`);
   }
 }
@@ -322,7 +337,7 @@ export async function planRoutes(start, km, pref, need, tracks, onStep = () => {
 
   const fresh = [], budget = 6, t0 = Date.now();
   for (const [i, job] of jobs.entries()) {
-    if (i >= budget + 3 || Date.now() - t0 > 24000) break;
+    if (i >= budget + 3 || Date.now() - t0 > 26000) break;
     onStep(`Calculando ruta ${fresh.length + 1}…`);
     try { const r = await job(); fresh.push(r); } catch (e) { log.push('job: ' + e.message); }
     if (fresh.filter(r => !r.bad && r.fits).length >= 3 || fresh.length >= budget) break;
