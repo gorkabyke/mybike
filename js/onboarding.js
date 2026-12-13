@@ -93,27 +93,32 @@ function missing(step, a) {
 }
 
 // Pinta el onboarding en `root`. Llama a onDone(respuestas) al terminar.
-export async function runOnboarding(root, onDone) {
-  const draft = (await store.get('onboardingDraft')) ?? { i: 0, a: {} };
+// Con opts.only = índice de paso, edita solo ese paso (sin borrador); onCancel vuelve atrás.
+export async function runOnboarding(root, onDone, opts = {}) {
+  const single = opts.only != null;
+  const draft = single ? { i: opts.only, a: structuredClone(opts.answers) }
+    : (await store.get('onboardingDraft')) ?? { i: 0, a: {} };
   let { i, a } = draft;
   // Valores por defecto de los interruptores.
   for (const s of STEPS) for (const f of s.fields) if (f.type === 'toggle' && a[f.k] == null) a[f.k] = f.def ?? false;
 
-  const save = () => store.set('onboardingDraft', { i, a });
+  const save = () => single ? null : store.set('onboardingDraft', { i, a });
 
   function render(err = '') {
     const s = STEPS[i];
+    const last = single || i === STEPS.length - 1;
     root.innerHTML = `
       <section class="onb">
-        <div class="progress"><div style="width:${((i + 1) / STEPS.length) * 100}%"></div></div>
-        <p class="kicker">Paso ${i + 1} de ${STEPS.length}</p>
+        ${single ? '<p class="kicker">Editar perfil</p>' : `<div class="progress"><div style="width:${((i + 1) / STEPS.length) * 100}%"></div></div>
+        <p class="kicker">Paso ${i + 1} de ${STEPS.length}</p>`}
         <h1>${s.title}</h1>
         <p class="sub">${s.sub}</p>
         <form class="fields" novalidate>${s.fields.filter(f => visible(f, a)).map(f => fieldHTML(f, a)).join('')}</form>
         <p class="err">${esc(err)}</p>
         <nav class="nav">
-          ${i > 0 ? '<button type="button" class="btn ghost" data-back>Atrás</button>' : '<span></span>'}
-          <button type="button" class="btn" data-next>${i === STEPS.length - 1 ? 'Crear mi perfil' : 'Siguiente'}</button>
+          ${single ? '<button type="button" class="btn ghost" data-cancel>Cancelar</button>'
+            : i > 0 ? '<button type="button" class="btn ghost" data-back>Atrás</button>' : '<span></span>'}
+          <button type="button" class="btn" data-next>${single ? 'Guardar' : last ? 'Crear mi perfil' : 'Siguiente'}</button>
         </nav>
       </section>`;
   }
@@ -129,10 +134,12 @@ export async function runOnboarding(root, onDone) {
       a[k] = [...set]; render();
     }
     else if (k) { a[k] = t.dataset.v; render(); }
+    else if (t.hasAttribute('data-cancel')) return opts.onCancel?.();
     else if (t.hasAttribute('data-back')) { i--; render(); window.scrollTo(0, 0); }
     else if (t.hasAttribute('data-next')) {
       const m = missing(STEPS[i], a);
       if (m) return render(`Falta o no es válido: ${m}`);
+      if (single) return onDone(a);
       if (i < STEPS.length - 1) { i++; render(); window.scrollTo(0, 0); }
       else { await store.del('onboardingDraft'); return onDone(a); }
     }

@@ -1,8 +1,8 @@
 // Service worker: guarda la app para que abra sin conexión.
-const VERSION = 'mybike-v1';
+const VERSION = 'mybike-v2';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
-  'js/app.js', 'js/store.js', 'js/onboarding.js', 'js/profile.js',
+  'js/app.js', 'js/store.js', 'js/onboarding.js', 'js/profile.js', 'js/backup.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'
 ];
 

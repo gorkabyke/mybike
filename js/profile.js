@@ -19,7 +19,8 @@ const HR_ZONES = [
 
 const num = v => (v === '' || v == null || isNaN(+v)) ? null : +v;
 
-export function buildProfile(a) {
+// prev = perfil anterior (al editar): conserva la fecha de alta y el historial.
+export function buildProfile(a, prev = null) {
   const age = num(a.age), weight = num(a.weight);
 
   // Nivel de precisión según el equipo.
@@ -33,15 +34,24 @@ export function buildProfile(a) {
   let ftp = num(a.ftp), ftpEstimated = false;
   if (!ftp && weight) { ftp = Math.round((WKG_BY_YEARS[a.years] ?? 2.5) * weight); ftpEstimated = true; }
 
-  const powerZones = ftp ? POWER_ZONES.map(([id, name, lo, hi]) => ({
-    id, name, min: Math.round(lo * ftp), max: hi ? Math.round(hi * ftp) : null
+  // Zonas contiguas: cada una empieza 1 W por encima de donde acaba la anterior.
+  const powerZones = ftp ? POWER_ZONES.map(([id, name, , hi], k) => ({
+    id, name, min: k ? Math.round(POWER_ZONES[k - 1][3] * ftp) + 1 : 0, max: hi ? Math.round(hi * ftp) : null
   })) : [];
-  const hrZones = hrMax ? HR_ZONES.map(([id, name, lo, hi]) => ({
-    id, name, min: Math.round(lo * hrMax), max: Math.round(hi * hrMax)
+  const hrZones = hrMax ? HR_ZONES.map(([id, name, lo, hi], k) => ({
+    id, name, min: Math.round(lo * hrMax) + (k ? 1 : 0), max: Math.round(hi * hrMax)
   })) : [];
 
+  const now = new Date().toISOString();
+  const history = [...(prev?.history ?? [])];
+  const last = history.at(-1);
+  const point = { date: now, ftp, weight, hrRest: num(a.hrRest) };
+  if (!last || last.ftp !== point.ftp || last.weight !== point.weight || last.hrRest !== point.hrRest) history.push(point);
+
   return {
-    createdAt: new Date().toISOString(),
+    createdAt: prev?.createdAt ?? now,
+    updatedAt: now,
+    history,
     answers: a,
     level,
     ftp, ftpEstimated,

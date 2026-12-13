@@ -58,3 +58,19 @@ input:focus { border-color: var(--accent); }
 .zones tr:first-child td { border-top: 0; }
 .zid { color: var(--accent); font-weight: 700; width: 40px; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* Fase 1b: navegación, edición y copia */
+.actions { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 18px 0 10px; }
+.actions .btn { flex: none; }
+.back { font: inherit; color: var(--accent); background: none; border: 0; padding: 4px 0; margin-top: 8px; }
+.list { margin-top: 18px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; }
+.row-btn { display: flex; justify-content: space-between; width: 100%; font: inherit; color: var(--text);
+  background: none; border: 0; border-top: 1px solid var(--line); padding: 15px 16px; text-align: left; }
+.row-btn:first-child { border-top: 0; }
+.file { display: block; text-align: center; }
+.btn.wide + .btn.wide { margin-top: 0; }
+.card.hint[data-go] { cursor: pointer; }
+.msg { color: var(--err); text-align: center; min-height: 20px; }
+.welcome { text-align: center; padding-top: 12vh; }
+.welcome .logo { width: 96px; height: 96px; border-radius: 22px; }
+.welcome .sub { margin: 4px 0 28px; }
