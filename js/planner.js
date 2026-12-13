@@ -44,17 +44,42 @@ export function sessionNeed(session, profile) {
 export const log = [];
 let queue = Promise.resolve();
 const legCache = new Map();
-// Ruta por varios puntos: se pide tramo a tramo (cálculos cortos que el servidor no corta) y se unen.
-async function brouter(points, profile = 'fastbike-lowtraffic') {
+// Servicio de rutas: OpenRouteService si hay clave (más fiable); si falla o no hay clave, BRouter.
+let orsKey = null;
+export const setOrsKey = k => { orsKey = k || null; };
+function route(points) {
+  const run = async () => {
+    if (orsKey) try { return await orsNow(points); } catch (e) { log.push('ORS: ' + e.message); if (/clave/.test(e.message)) throw e; }
+    return brouterWhole(points);
+  };
+  const p = queue.then(run, run); queue = p.catch(() => {}); return p;
+}
+async function brouterWhole(points) {
+  try { return await brouterNow(points, 'fastbike-lowtraffic'); }
+  catch (e) { if (/watchdog|retry later/i.test(e.message)) return brouterLegs(points); throw e; }
+}
+// OpenRouteService, perfil de bici de carretera. Tipos de vía: 1 carretera principal, 3 calle, 4 camino, 6 carril bici, 7 acera.
+async function orsNow(points) {
+  for (let k = 0; ; k++) {
+    const r = await fetch('https://api.openrouteservice.org/v2/directions/cycling-road/geojson', {
+      method: 'POST', headers: { Authorization: orsKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ coordinates: points, elevation: true, extra_info: ['waytype'], radiuses: points.map(() => 3000), options: { avoid_features: ['steps', 'ferries'] } }) });
+    if (r.status === 401 || r.status === 403) throw new Error('La clave de OpenRouteService no es válida.');
+    if (r.status === 429 && k < 2) { await sleep(3000); continue; }
+    if (!r.ok) throw new Error(((await r.json().catch(() => null))?.error?.message ?? `ORS ${r.status}`).slice(0, 120));
+    const f = (await r.json()).features[0], c = f.geometry.coordinates, segs = [];
+    for (const [a, b, v] of f.properties.extras?.waytype?.values ?? [])
+      for (let i = a; i < b; i++) segs.push([c[i + 1][0], c[i + 1][1], hav(c[i], c[i + 1]), [3, 4, 6, 7].includes(v), v === 1]);
+    return { coords: c, km: f.properties.summary.distance / 1000, up: f.properties.summary.ascent ?? 0, segs };
+  }
+}
+// BRouter tramo a tramo (cálculos cortos, que el servidor corta menos) cuando la ruta entera no sale.
+async function brouterLegs(points, profile = 'fastbike-lowtraffic') {
   const out = { coords: [], km: 0, up: 0, segs: [] };
   for (let i = 0; i < points.length - 1; i++) {
     if (hav(points[i], points[i + 1]) < 0.05) continue;
     const key = `${points[i]}|${points[i + 1]}|${profile}`;
-    if (!legCache.has(key)) {
-      const run = () => brouterNow([points[i], points[i + 1]], profile);
-      const p = queue.then(run, run); queue = p.catch(() => {});
-      legCache.set(key, p); p.catch(() => legCache.delete(key));
-    }
+    if (!legCache.has(key)) { const p = brouterNow([points[i], points[i + 1]], profile); legCache.set(key, p); p.catch(() => legCache.delete(key)); }
     const leg = await legCache.get(key);
     out.coords.push(...(out.coords.length ? leg.coords.slice(1) : leg.coords));
     out.km += leg.km; out.up += leg.up; out.segs.push(...leg.segs);
@@ -77,7 +102,8 @@ async function brouterNow(points, profile) {
     }
     const txt = (await r.text()).slice(0, 160);
     log.push(`${r.status} ${profile}: ${txt.slice(0, 80)}`);
-    if (k < 4 && /watchdog|busy|timeout|overload/i.test(txt)) { await sleep(800 + 700 * k); continue; }
+    if (k < 2 && /watchdog|busy|timeout|overload/i.test(txt)) { await sleep(1000 + 1000 * k); continue; }
+    if (/retry later/i.test(txt)) throw new Error('El servidor de rutas gratuito está saturado: prueba en unos minutos.');
     if (profile !== 'fastbike' && k < 5 && !/not mapped|no route/i.test(txt)) { profile = 'fastbike'; continue; }
     throw new Error(txt || `BRouter ${r.status}`);
   }
@@ -176,7 +202,7 @@ async function viaRoute(start, wps, roads, cities = []) {
     if (p) fixed.push(p.map(v => +v.toFixed(5)));
   }
   if (!fixed.length) throw new Error('Puntos de paso en el mar');
-  return brouter([start, ...fixed, start]);
+  return route([start, ...fixed, start]);
 }
 // Vuelta en una dirección. Si sales desde una ciudad, primero un tramo de salida (por donde sales en tus salidas
 // si las hay; si no, la salida más corta de la zona urbana) y la vuelta se dibuja ya fuera.

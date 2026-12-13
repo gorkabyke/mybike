@@ -161,4 +161,4 @@ input:focus { border-color: var(--accent); }
 .pchart { position: relative; }
 .pchart span { position: absolute; top: 2px; transform: translateX(-50%); font-size: 11px; font-weight: 700; pointer-events: none; }
 .favbtn { margin-top: 0; }
-.routebar input[name=favname] { flex: 1; }
+.routebar input[name=favname], .routebar input[name=orskey] { flex: 1; min-width: 0; }

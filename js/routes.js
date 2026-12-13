@@ -1,7 +1,7 @@
 // Rutas: vueltas circulares con BRouter, rutas alrededor de puertos y llanos, favoritas, mapa (MapLibre) y GPX.
 import * as store from './store.js';
 import { hav, detectClimbs, detectFlats, speedAt, climbMinutes } from './climbs.js';
-import { planRoutes, terrainFor, sessionNeed, estMinutes, SPEED } from './planner.js';
+import { planRoutes, terrainFor, sessionNeed, estMinutes, SPEED, setOrsKey } from './planner.js';
 import { syncTracks } from './strava.js';
 import { show, hm, fmtDate } from './ui.js';
 import { WORKOUTS, buildSession, metrics } from './workouts.js';
@@ -92,7 +92,8 @@ export async function routesScreen(profile, session, back) {
         <div class="inp-unit"><input type="number" inputmode="numeric" name="km" value="${km}" min="10" max="250"><span>km</span></div>
       </div>
       <button class="btn wide" data-gen>Generar rutas</button>
-      <button class="btn ghost wide favbtn" data-favs>★ Mis rutas favoritas</button>
+      <div class="actions"><button class="btn ghost" data-favs>★ Mis favoritas</button><button class="btn ghost" data-ors>⚙ Servicio de rutas</button></div>
+      <div class="orsbox"></div>
       <p class="msg"></p>
       <div class="rlist"></div>
       <div class="rdetail"></div>
@@ -102,6 +103,11 @@ export async function routesScreen(profile, session, back) {
     if (t.hasAttribute('data-gps')) return gps();
     if (t.hasAttribute('data-gen')) return gen();
     if (t.hasAttribute('data-favs')) return showFavs();
+    if (t.hasAttribute('data-ors')) return orsBox();
+    if (t.hasAttribute('data-orssave')) {
+      const k = document.querySelector('[name=orskey]').value.trim();
+      await store.set('orsKey', k || null); setOrsKey(k); return orsBox(true);
+    }
     if (t.dataset.r != null) { sel = +t.dataset.r; return draw(); }
     if (t.dataset.fav != null) { const f = (await favs()).find(x => x.id === t.dataset.fav); routes = [analyze(f)]; sel = 0; favMode = f.id; return draw(); }
     if (t.hasAttribute('data-save')) {
@@ -120,6 +126,17 @@ export async function routesScreen(profile, session, back) {
   });
 
   const msg = m => { document.querySelector('.msg').textContent = m; };
+  setOrsKey(await store.get('orsKey'));
+
+  async function orsBox(saved) {
+    const k = await store.get('orsKey'), box = document.querySelector('.orsbox');
+    if (box.innerHTML && !saved) { box.innerHTML = ''; return; }
+    box.innerHTML = `<div class="card"><h2>Servicio de rutas</h2>
+      <p class="small">${k ? '✓ Usando OpenRouteService (y BRouter de respaldo).' : 'Ahora se usa BRouter, gratuito pero a veces saturado.'}
+      Para rutas más fiables, crea una cuenta gratis en <b>openrouteservice.org</b>, entra en el Dashboard y copia tu clave (API key) aquí.</p>
+      <div class="routebar"><input name="orskey" placeholder="Clave de OpenRouteService" value="${k ? esc(k) : ''}" autocomplete="off"><button class="btn ghost" data-orssave>Guardar</button></div>
+      ${saved ? '<p class="muted small">Guardado en este iPhone.</p>' : ''}</div>`;
+  }
 
   try {
     await loadMapLib();
@@ -192,7 +209,7 @@ export async function routesScreen(profile, session, back) {
       msg(pref === 'climb' && !routes.some(r => r.fits) ? 'No he encontrado un puerto que dure lo que piden las series a esta distancia: prueba con más km.'
         : pref === 'flat' && !routes.some(r => r.fits) ? 'No he encontrado un llano largo a esta distancia: haz las series en el tramo marcado y enlázalas.' : '');
       draw();
-    } catch (err) { msg(err.message); }
+    } catch (err) { msg(err.message + ((await store.get('orsKey')) ? '' : ' Con una clave gratuita de OpenRouteService (⚙ Servicio de rutas) fallará mucho menos.')); }
   }
 
   async function showFavs() {
