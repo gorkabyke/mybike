@@ -64,7 +64,7 @@ export async function sync(profile, onProgress = () => {}) {
       id: 'st' + s.id, stravaId: s.id, source: 'strava', name: s.name, date: s.start_date_local.slice(0, 10),
       min: Math.round(s.moving_time / 60), distKm: +(s.distance / 1000).toFixed(1), elev: Math.round(s.total_elevation_gain),
       avgW: s.device_watts || s.average_watts ? Math.round(s.average_watts) : null, avgHr: s.average_heartrate ? Math.round(s.average_heartrate) : null,
-      maxHr: s.max_heartrate ?? null, rpe: s.perceived_exertion ?? null
+      maxHr: s.max_heartrate ?? null, rpe: s.perceived_exertion ?? null, poly: s.map?.summary_polyline || null
     };
     try {   // Datos segundo a segundo: potencia normalizada, zonas, curva de potencia y carga.
       const st = await get(`/activities/${s.id}/streams?keys=time,watts,heartrate,altitude,distance&key_by_type=true`);
@@ -85,6 +85,26 @@ export async function sync(profile, onProgress = () => {}) {
   await store.set('activities', acts);
   await setConf({ lastSync: new Date().toISOString(), lastActivity: last });
   return added;
+}
+
+// Recorridos de tus salidas (hasta 1000, solo el trazado resumido) para que las rutas usen tus carreteras.
+// Se guardan en el móvil y se refrescan como mucho una vez al día.
+export async function syncTracks(force = false) {
+  const c = await getConf();
+  const saved = await store.get('rideTracks');
+  if (!c.refresh) return saved?.list ?? null;
+  if (!force && saved && Date.now() - Date.parse(saved.updated) < 864e5) return saved.list;
+  const list = [];
+  for (let page = 1; page <= 5; page++) {
+    const batch = await get(`/athlete/activities?per_page=200&page=${page}`);
+    for (const s of batch) {
+      if (!RIDES.test(s.sport_type ?? s.type) || /Virtual/i.test(s.sport_type ?? s.type) || s.trainer || !s.map?.summary_polyline) continue;
+      list.push({ id: s.id, name: s.name, date: s.start_date_local.slice(0, 10), km: +(s.distance / 1000).toFixed(1), elev: Math.round(s.total_elevation_gain), poly: s.map.summary_polyline });
+    }
+    if (batch.length < 200) break;
+  }
+  await store.set('rideTracks', { updated: new Date().toISOString(), list });
+  return list;
 }
 
 export async function disconnect() {
