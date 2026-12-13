@@ -10,7 +10,7 @@ export function hav([a, b], [c, d]) {
 const STEP = 0.05;   // km entre muestras
 
 // Remuestrea la altitud cada 50 m y la suaviza (ventana de 250 m) para quitar el ruido del modelo de relieve.
-export function resample(coords) {
+export function resample(coords, half = 2) {
   const d = [0];
   for (let i = 1; i < coords.length; i++) d.push(d[i - 1] + hav(coords[i - 1], coords[i]));
   const total = d.at(-1), n = Math.max(2, Math.floor(total / STEP) + 1), km = [], e = [], idx = [];
@@ -21,7 +21,7 @@ export function resample(coords) {
     const t = d[j + 1] > d[j] ? (x - d[j]) / (d[j + 1] - d[j]) : 0;
     km.push(x); e.push((coords[j][2] ?? 0) * (1 - t) + (coords[j + 1]?.[2] ?? coords[j][2] ?? 0) * t); idx.push(j);
   }
-  const s = e.map((_, k) => { let a = 0, c = 0; for (let q = k - 2; q <= k + 2; q++) if (q >= 0 && q < n) { a += e[q]; c++; } return a / c; });
+  const s = e.map((_, k) => { let a = 0, c = 0; for (let q = k - half; q <= k + half; q++) if (q >= 0 && q < n) { a += e[q]; c++; } return a / c; });
   return { km, e: s, idx, total };
 }
 
@@ -32,8 +32,8 @@ export function category(m, avg) {
 }
 
 // Subidas: tramos de ascenso continuo (se ignoran descansos de menos de 20 m de bajada).
-export function detectClimbs(coords, { minGain = 40, minKm = 0.6, minAvg = 3 } = {}) {
-  const { km, e, idx } = resample(coords), n = e.length, H = 20, out = [];
+export function detectClimbs(coords, { minGain = 40, minKm = 0.6, minAvg = 3, smooth = 2 } = {}) {
+  const { km, e, idx } = resample(coords, smooth), n = e.length, H = 20, out = [];
   // Extremos alternos (mínimo, máximo, mínimo...) con histéresis de H metros.
   const ext = [];
   let dir = 0, cur = 0, lo = 0, hi = 0;
@@ -65,8 +65,8 @@ export function detectClimbs(coords, { minGain = 40, minKm = 0.6, minAvg = 3 } =
 }
 
 // Tramos llanos continuos (pendiente < 2 % en cada tramo de 200 m) de al menos minKm.
-export function detectFlats(coords, { minKm = 2, maxGrade = 2 } = {}) {
-  const { km, e, idx } = resample(coords), n = e.length, out = [];
+export function detectFlats(coords, { minKm = 2, maxGrade = 2, smooth = 2 } = {}) {
+  const { km, e, idx } = resample(coords, smooth), n = e.length, out = [];
   let a = 0;
   const flat = k => k + 4 < n && Math.abs(e[k + 4] - e[k]) / ((km[k + 4] - km[k]) * 10) < maxGrade;
   for (let k = 0; k <= n; k++) {

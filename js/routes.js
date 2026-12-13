@@ -1,207 +1,16 @@
 // Rutas: vueltas circulares con BRouter, rutas alrededor de puertos y llanos, favoritas, mapa (MapLibre) y GPX.
 import * as store from './store.js';
-import { hav, detectClimbs, detectFlats, speedAt, climbMinutes, reverse } from './climbs.js';
+import { hav, detectClimbs, detectFlats, speedAt, climbMinutes } from './climbs.js';
+import { planRoutes, terrainFor, sessionNeed, estMinutes, SPEED, setOrsKey } from './planner.js';
+import { syncTracks, rideStream } from './strava.js';
 import { show, hm, fmtDate } from './ui.js';
 import { WORKOUTS, buildSession, metrics } from './workouts.js';
 import { shareFile } from './export.js';
 
-const BROUTER = 'https://brouter.de/brouter';
 const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
-const COLORS = ['#ff6a1a', '#5aa0ff', '#36c28a'];
-const SPEED = 25;                                    // km/h medios estimados en llano
-
-// ---------- Geometría ----------
-const R = 6371, rad = d => d * Math.PI / 180, deg = r => r * 180 / Math.PI;
-function dest([lon, lat], bearing, km) {
-  const d = km / R, b = rad(bearing), f1 = rad(lat), l1 = rad(lon);
-  const f2 = Math.asin(Math.sin(f1) * Math.cos(d) + Math.cos(f1) * Math.sin(d) * Math.cos(b));
-  const l2 = l1 + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(f1), Math.cos(d) - Math.sin(f1) * Math.sin(f2));
-  return [+deg(l2).toFixed(5), +deg(f2).toFixed(5)];
-}
-export const estMinutes = (km, up) => Math.round((km / SPEED + up / 1000 * 0.35) * 60);
-
-// ---------- BRouter ----------
-async function brouter(points, profile) {
-  const url = `${BROUTER}?lonlats=${points.map(p => p.join(',')).join('|')}&profile=${profile}&alternativeidx=0&format=geojson`;
-  const r = await fetch(url);
-  if (!r.ok) throw new Error((await r.text()).slice(0, 120) || `BRouter ${r.status}`);
-  const f = (await r.json()).features[0];
-  return { coords: f.geometry.coordinates, km: +f.properties['track-length'] / 1000, up: +f.properties['filtered ascend'] };
-}
-
-// Vuelta circular: el punto de salida está sobre un círculo; 3 puntos de paso más sobre ese círculo.
-async function loop(start, km, bearing, profile) {
-  let r = km / (2 * Math.PI) / 1.25, best = null;
-  for (let tryN = 0; tryN < 2; tryN++) {
-    const c = dest(start, bearing, r);
-    const pts = [start, ...[1, 2, 3].map(k => dest(c, bearing + 180 + k * 90, r)), start];
-    const route = await brouter(pts, profile);
-    if (!best || Math.abs(route.km - km) < Math.abs(best.km - km)) best = route;
-    if (Math.abs(route.km - km) / km < 0.12) break;
-    r *= km / route.km;
-  }
-  return best;
-}
-
-export async function generate(start, km, opts = {}) {
-  const prof = opts.avoidTraffic ? 'fastbike-lowtraffic' : 'fastbike';
-  const b0 = opts.seed ?? Math.floor(Math.random() * 360);
-  const tryProfile = async b => { try { return await loop(start, km, b, prof); } catch (e) { if (prof !== 'fastbike') return loop(start, km, b, 'fastbike'); throw e; } };
-  const res = await Promise.allSettled([0, 120, 240].map(d => tryProfile((b0 + d) % 360)));
-  const ok = res.filter(r => r.status === 'fulfilled').map(r => r.value);
-  if (!ok.length) throw new Error('No se pudo calcular ninguna ruta. Comprueba la conexión o prueba otro punto de salida.');
-  // Orden según la sesión: subida → más desnivel; series en llano → menos desnivel por km.
-  ok.sort((a, b) => opts.pref === 'climb' ? b.up - a.up : opts.pref === 'flat' ? a.up / a.km - b.up / b.km : Math.abs(a.km - km) - Math.abs(b.km - km));
-  return ok;
-}
-
-// Preferencia de terreno según el tipo de sesión.
-export function terrainFor(id) {
-  if (!id) return 'any';
-  const w = WORKOUTS[id];
-  if (w.climb) return 'climb';
-  return ['thr', 'hi', 'test'].includes(w.kind) || ['ss', 'tempo'].includes(id) ? 'flat' : 'any';
-}
+const COLORS = ['#ff6a1a', '#5aa0ff', '#36c28a', '#d94bd6'];
+const R = 6371, rad = d => d * Math.PI / 180;
 const TERRAIN_TXT = { climb: 'Busca la ruta con más subida para hacer las series en un puerto.', flat: 'Prioriza la ruta más llana para hacer las series sin interrupciones.', any: 'Ruta a ritmo libre.' };
-
-// ---------- Qué pide la sesión al terreno ----------
-// Serie más larga (bloques seguidos por encima del 80 % FTP) y potencia media de esa serie.
-export function sessionNeed(session, profile) {
-  const kg = (+profile.answers?.weight || 72) + 9, ftp = profile.ftp || 200;
-  if (!session) return { min: 0, watts: ftp * 0.7, kg, n: 0 };
-  const blocks = buildSession(session.id, session.min);
-  let best = { min: 0, pct: 0 }, cur = { min: 0, w: 0 }, n = 0;
-  for (const b of blocks) {
-    if (b.pct >= 80) { if (!cur.min) n++; cur.min += b.min; cur.w += b.min * b.pct; if (cur.min > best.min) best = { min: cur.min, pct: cur.w / cur.min }; }
-    else cur = { min: 0, w: 0 };
-  }
-  return { min: Math.round(best.min), watts: Math.round(ftp * (best.pct || 70) / 100), kg, n };
-}
-
-const bearing = ([a, b], [c, d]) => (deg(Math.atan2(Math.sin(rad(c - a)) * Math.cos(rad(d)),
-  Math.cos(rad(b)) * Math.sin(rad(d)) - Math.sin(rad(b)) * Math.cos(rad(d)) * Math.cos(rad(c - a)))) + 360) % 360;
-
-// ---------- Relieve (tiles Terrarium de AWS, gratis y sin clave) ----------
-const DEM_Z = 10, tiles = new Map();
-function tileXY([lon, lat]) {
-  const n = 2 ** DEM_Z, la = rad(lat);
-  return [(lon + 180) / 360 * n, (1 - Math.log(Math.tan(la) + 1 / Math.cos(la)) / Math.PI) / 2 * n];
-}
-function loadTile(x, y) {
-  const k = `${x}/${y}`;
-  if (!tiles.has(k)) tiles.set(k, (async () => {
-    const r = await fetch(`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${DEM_Z}/${x}/${y}.png`);
-    if (!r.ok) throw new Error('relieve');
-    const img = await createImageBitmap(await r.blob());
-    const cv = Object.assign(document.createElement('canvas'), { width: 256, height: 256 });
-    const ctx = cv.getContext('2d', { willReadFrequently: true }); ctx.drawImage(img, 0, 0);
-    const d = ctx.getImageData(0, 0, 256, 256).data, e = new Float32Array(65536);
-    for (let i = 0; i < 65536; i++) e[i] = d[i * 4] * 256 + d[i * 4 + 1] + d[i * 4 + 2] / 256 - 32768;
-    return e;
-  })().catch(err => { tiles.delete(k); throw err; }));
-  return tiles.get(k);
-}
-// Altitud de muchos puntos a la vez (descarga solo los tiles necesarios).
-async function elevations(points) {
-  const xy = points.map(tileXY), need = new Set(xy.map(([x, y]) => `${Math.floor(x)}/${Math.floor(y)}`));
-  const got = new Map(await Promise.all([...need].map(async k => [k, await loadTile(...k.split('/').map(Number))])));
-  return xy.map(([x, y]) => { const t = got.get(`${Math.floor(x)}/${Math.floor(y)}`);
-    return t[Math.min(255, Math.floor((y % 1) * 256)) * 256 + Math.min(255, Math.floor((x % 1) * 256))]; });
-}
-
-// Cimas con desnivel suficiente cerca del punto de salida (máximos locales del relieve).
-async function demSummits(start, radius) {
-  const step = 0.5, N = Math.ceil(radius / step), pts = [];
-  const kmLat = 1 / 111.2, kmLon = 1 / (111.2 * Math.cos(rad(start[1])));
-  for (let i = -N; i <= N; i++) for (let j = -N; j <= N; j++) pts.push([start[0] + j * step * kmLon, start[1] + i * step * kmLat]);
-  const e = await elevations(pts), W = 2 * N + 1, at = (i, j) => e[(i + N) * W + (j + N)];
-  const out = [];
-  for (let i = -N + 8; i <= N - 8; i++) for (let j = -N + 8; j <= N - 8; j++) {
-    if (Math.hypot(i, j) * step > radius) continue;
-    const h = at(i, j); let top = true, low = h;
-    for (let a = -8; a <= 8 && top; a++) for (let b = -8; b <= 8; b++) {
-      const v = at(i + a, j + b);
-      if (Math.abs(a) <= 4 && Math.abs(b) <= 4 && v > h) { top = false; break; }
-      low = Math.min(low, v);
-    }
-    if (top && h - low >= 80) out.push({ pos: pts[(i + N) * W + (j + N)].map(v => +v.toFixed(5)), gain: Math.round(h - low), name: null });
-  }
-  return out;
-}
-
-// Puertos de montaña de OpenStreetMap (nodos de carretera con mountain_pass=yes).
-async function osmPasses(start, radius) {
-  const q = `[out:json][timeout:15];node["mountain_pass"="yes"](around:${Math.round(radius * 1000)},${start[1]},${start[0]});out;`;
-  const r = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: AbortSignal.timeout?.(10000) });
-  if (!r.ok) throw new Error('overpass');
-  return (await r.json()).elements.map(n => ({ pos: [+n.lon.toFixed(5), +n.lat.toFixed(5)], name: n.tags?.name ?? null, pass: true }));
-}
-
-// Vuelta que pasa por un punto: salida → lateral → punto → otro lateral → salida.
-async function loopVia(start, P, km, profile) {
-  const d = hav(start, P), b = bearing(start, P), mid = dest(start, b, d / 2);
-  let h = Math.sqrt(Math.max(0, (km / 1.25 / 4) ** 2 - (d / 2) ** 2)) || 0.3, best = null;
-  for (let tryN = 0; tryN < 2; tryN++) {
-    const pts = [start, dest(mid, b + 90, h), P, dest(mid, b - 90, h), start];
-    const route = await brouter(pts, profile);
-    if (!best || Math.abs(route.km - km) < Math.abs(best.km - km)) best = route;
-    if (Math.abs(route.km - km) / km < 0.15 || route.km > km) break;
-    h = h * 1.6 + 1;
-  }
-  return best;
-}
-
-const withProfile = async (fn, prof) => { try { return await fn(prof); } catch (e) { if (prof !== 'fastbike') return fn('fastbike'); throw e; } };
-
-// Rutas diseñadas alrededor de un puerto que dure al menos lo que la serie más larga.
-export async function generateClimb(start, km, need, opts = {}) {
-  const prof = opts.avoidTraffic ? 'fastbike-lowtraffic' : 'fastbike';
-  const radius = Math.min(30, km * 0.42);
-  const needGain = Math.max(100, need.min / 60 * speedAt(need.watts, 6, need.kg) * 60);   // m de desnivel para la serie (al 6 %)
-  const [passes, summits] = await Promise.all([osmPasses(start, radius).catch(() => []), demSummits(start, radius).catch(() => [])]);
-  if (passes.length) { const g = await elevations(passes.map(p => p.pos)).catch(() => null); passes.forEach((p, i) => p.ele = g?.[i]); }
-  const cands = [];
-  for (const c of [...passes, ...summits.sort((a, b) => Math.abs(Math.log(a.gain / needGain)) - Math.abs(Math.log(b.gain / needGain)))]) {
-    const d = hav(start, c.pos);
-    if (d < 1.5 || d > km / 1.25 / 2 || cands.some(o => hav(o.pos, c.pos) < 3)) continue;
-    cands.push(c);
-    if (cands.length >= 5) break;
-  }
-  const res = await Promise.allSettled(cands.map(c => withProfile(p => loopVia(start, c.pos, km, p), prof).then(r => ({ ...r, via: c }))));
-  const routes = [];
-  for (const r of res.filter(x => x.status === 'fulfilled').map(x => x.value)) {
-    // Se prueba en los dos sentidos: cada uno sube el puerto por una vertiente distinta.
-    const opts2 = [r, reverse(r)].map(o => { const climbs = detectClimbs(o.coords);
-      const best = climbs.map(c => ({ c, t: climbMinutes(c, need.watts, need.kg) })).sort((a, b) => b.t - a.t)[0];
-      return { ...o, climbs, climb: best?.c ?? null, climbMin: best ? Math.round(best.t) : 0 }; });
-    routes.push(opts2.sort((a, b) => fitClimb(b, need) - fitClimb(a, need))[0]);
-  }
-  const ok = routes.filter(r => r.climb && r.km < km * 1.6);
-  ok.sort((a, b) => fitClimb(b, need) - fitClimb(a, need) || Math.abs(a.km - km) - Math.abs(b.km - km));
-  return ok;
-}
-// Puntuación: el puerto debe durar al menos la serie; mejor si cabe más de una; penaliza alejarse del km objetivo.
-const fitClimb = (r, need) => !r.climb ? 0 : Math.min(r.climbMin / Math.max(need.min, 5), 2) * 10 + Math.min(r.climb.gain / 100, 5);
-
-// Rutas con el tramo llano más largo: se elige primero la dirección con menos relieve.
-export async function generateFlat(start, km, need, opts = {}) {
-  const prof = opts.avoidTraffic ? 'fastbike-lowtraffic' : 'fastbike';
-  const r0 = km / (2 * Math.PI) / 1.25, b0 = opts.seed ?? Math.floor(Math.random() * 45);
-  let bearings = [0, 45, 90, 135, 180, 225, 270, 315].map(b => (b + b0) % 360);
-  try {
-    const rings = bearings.map(b => { const c = dest(start, b, r0); return Array.from({ length: 24 }, (_, k) => dest(c, k * 15, r0)); });
-    const e = await elevations(rings.flat());
-    const rough = rings.map((ring, i) => ring.reduce((s, _, k) => s + Math.abs(e[i * 24 + k] - e[i * 24 + (k + 1) % 24]), 0));
-    bearings = bearings.map((b, i) => [b, rough[i]]).sort((a, b) => a[1] - b[1]).map(x => x[0]);
-  } catch {}
-  const pick = bearings.slice(0, 4);
-  const res = await Promise.allSettled(pick.map(b => withProfile(p => loop(start, km, b, p), prof)));
-  const needKm = need.min / 60 * speedAt(need.watts, 0, need.kg);
-  const ok = res.filter(r => r.status === 'fulfilled').map(r => ({ ...r.value, climbs: detectClimbs(r.value.coords), flats: detectFlats(r.value.coords) }));
-  if (!ok.length) throw new Error('No se pudo calcular ninguna ruta. Comprueba la conexión o prueba otro punto de salida.');
-  const score = r => Math.min((r.flats[0]?.km ?? 0) / Math.max(needKm, 2), 2) * 10 - r.up / r.km;
-  return ok.sort((a, b) => score(b) - score(a)).slice(0, 3).map(r => ({ ...r, flat: r.flats[0] ?? null, needKm }));
-}
 
 // ---------- GPX ----------
 export function toGPX(name, coords) {
@@ -261,6 +70,7 @@ const n1 = v => v.toLocaleString('es-ES', { maximumFractionDigits: 1 });
 const climbTxt = c => `${n1(c.km)} km al ${n1(c.avg)} % (máx ${n1(c.max)} %) · ${c.gain} m${c.cat ? ` · ${c.cat} cat.` : ''}`;
 
 // ---------- Pantalla ----------
+export { terrainFor, estMinutes };
 export async function routesScreen(profile, session, back) {
   const pref = terrainFor(session?.id);
   const need = sessionNeed(session, profile);
@@ -282,7 +92,8 @@ export async function routesScreen(profile, session, back) {
         <div class="inp-unit"><input type="number" inputmode="numeric" name="km" value="${km}" min="10" max="250"><span>km</span></div>
       </div>
       <button class="btn wide" data-gen>Generar rutas</button>
-      <button class="btn ghost wide favbtn" data-favs>★ Mis rutas favoritas</button>
+      <div class="actions"><button class="btn ghost" data-favs>★ Mis favoritas</button><button class="btn ghost" data-ors>⚙ Servicio de rutas</button></div>
+      <div class="orsbox"></div>
       <p class="msg"></p>
       <div class="rlist"></div>
       <div class="rdetail"></div>
@@ -292,6 +103,11 @@ export async function routesScreen(profile, session, back) {
     if (t.hasAttribute('data-gps')) return gps();
     if (t.hasAttribute('data-gen')) return gen();
     if (t.hasAttribute('data-favs')) return showFavs();
+    if (t.hasAttribute('data-ors')) return orsBox();
+    if (t.hasAttribute('data-orssave')) {
+      const k = document.querySelector('[name=orskey]').value.trim();
+      await store.set('orsKey', k || null); setOrsKey(k); return orsBox(true);
+    }
     if (t.dataset.r != null) { sel = +t.dataset.r; return draw(); }
     if (t.dataset.fav != null) { const f = (await favs()).find(x => x.id === t.dataset.fav); routes = [analyze(f)]; sel = 0; favMode = f.id; return draw(); }
     if (t.hasAttribute('data-save')) {
@@ -310,6 +126,17 @@ export async function routesScreen(profile, session, back) {
   });
 
   const msg = m => { document.querySelector('.msg').textContent = m; };
+  setOrsKey(await store.get('orsKey'));
+
+  async function orsBox(saved) {
+    const k = await store.get('orsKey'), box = document.querySelector('.orsbox');
+    if (box.innerHTML && !saved) { box.innerHTML = ''; return; }
+    box.innerHTML = `<div class="card"><h2>Servicio de rutas</h2>
+      <p class="small">${k ? '✓ Usando OpenRouteService (y BRouter de respaldo).' : 'Ahora se usa BRouter, gratuito pero a veces saturado.'}
+      Para rutas más fiables, crea una cuenta gratis en <b>openrouteservice.org</b>, entra en el Dashboard y copia tu clave (API key) aquí.</p>
+      <div class="routebar"><input name="orskey" placeholder="Clave de OpenRouteService" value="${k ? esc(k) : ''}" autocomplete="off"><button class="btn ghost" data-orssave>Guardar</button></div>
+      ${saved ? '<p class="muted small">Guardado en este iPhone.</p>' : ''}</div>`;
+  }
 
   try {
     await loadMapLib();
@@ -334,7 +161,7 @@ export async function routesScreen(profile, session, back) {
 
   function fc() {
     return { type: 'FeatureCollection', features: routes.map((r, i) => ({ type: 'Feature', geometry: { type: 'LineString', coordinates: r.coords.map(c => [c[0], c[1]]) },
-      properties: { color: COLORS[i % 3], width: i === sel ? 6 : 3, op: i === sel ? 1 : 0.55 } })).sort((a, b) => a.properties.width - b.properties.width) };
+      properties: { color: COLORS[i % 4], width: i === sel ? 6 : 3, op: i === sel ? 1 : 0.55 } })).sort((a, b) => a.properties.width - b.properties.width) };
   }
   // Tramos destacados de la ruta elegida: subidas y tramo llano para las series.
   function marks(r) {
@@ -374,17 +201,15 @@ export async function routesScreen(profile, session, back) {
     favMode = false;
     msg(pref === 'climb' ? 'Buscando puertos cerca y calculando rutas… puede tardar unos segundos.' : 'Calculando rutas… puede tardar unos segundos.');
     document.querySelector('.rlist').innerHTML = ''; document.querySelector('.rdetail').innerHTML = '';
-    const o = { pref, avoidTraffic: profile.answers.avoidTraffic };
     try {
-      if (pref === 'climb') {
-        routes = await generateClimb(start, km, need, o).catch(() => []);
-        // Si no hay puertos que encajen, se completa con vueltas normales con la máxima subida.
-        if (routes.length < 2) routes = [...routes, ...(await generate(start, km, o)).map(analyze)].slice(0, 3);
-        else routes = routes.slice(0, 3);
-      } else if (pref === 'flat') routes = await generateFlat(start, km, need, o);
-      else routes = (await generate(start, km, o)).map(analyze);
-      sel = 0; msg(pref === 'climb' && !routes[0]?.via ? 'No he encontrado un puerto adecuado a tu distancia: te propongo las vueltas con más subida.' : ''); draw();
-    } catch (err) { msg(err.message); }
+      let tracks = [];
+      try { msg('Leyendo tus salidas de Strava…'); tracks = (await syncTracks()) ?? []; } catch {}
+      routes = await planRoutes(start, km, pref, need, tracks, msg, tracks.length ? rideStream : null);
+      sel = 0;
+      msg(pref === 'climb' && !routes.some(r => r.fits) ? 'No he encontrado un puerto que dure lo que piden las series a esta distancia: prueba con más km.'
+        : pref === 'flat' && !routes.some(r => r.fits) ? 'No he encontrado un llano largo a esta distancia: haz las series en el tramo marcado y enlázalas.' : '');
+      draw();
+    } catch (err) { msg(err.message + ((await store.get('orsKey')) ? '' : ' Con una clave gratuita de OpenRouteService (⚙ Servicio de rutas) fallará mucho menos.')); }
   }
 
   async function showFavs() {
@@ -397,13 +222,13 @@ export async function routesScreen(profile, session, back) {
 
   function draw() {
     const r = routes[sel];
-    const tag = (x, i) => x.via ? `${x.via.name ? esc(x.via.name) : x.via.pass ? 'Puerto' : 'Subida'}` : pref === 'flat' && x.flat ? `Llano ${n1(x.flat.km)} km` : pref === 'climb' && i === 0 ? 'Más subida' : '';
+    const tag = x => x.own ? `Tu salida: ${esc(x.own)}` : x.via ? `${x.via.name ? esc(x.via.name) : x.via.mine ? 'Subida que conoces' : 'Puerto'}` : pref === 'flat' && x.flat ? `Llano ${n1(x.flat.km)} km` : x.fam > 0.6 ? 'Tus carreteras' : '';
     const sub = x => x.climb ? ` · subida de ${x.climbMin}′` : '';
     document.querySelector('.rlist').innerHTML = favMode ? '' : routes.map((x, i) => `<button class="card session${i === sel ? ' sel' : ''}" data-r="${i}">
-      <b><i class="dot" style="background:${COLORS[i % 3]}"></i>Ruta ${'ABC'[i]}${tag(x, i) ? ` <span class="st ok">${tag(x, i)}</span>` : ''}</b>
+      <b><i class="dot" style="background:${COLORS[i % 4]}"></i>Ruta ${'ABCD'[i]}${tag(x) ? ` <span class="st ok">${tag(x)}</span>` : ''}</b>
       <span class="muted">${n1(x.km)} km · ${Math.round(x.up)} m+ · ~${hm(estMinutes(x.km, x.up))}${sub(x)}</span></button>`).join('');
     const ms = marks(r);
-    document.querySelector('.rdetail').innerHTML = `<div class="card"><h2>${favMode ? '★ ' + esc(r.name) : `Perfil de la ruta ${'ABC'[sel]}`}</h2>${profileChart(r.coords, ms)}
+    document.querySelector('.rdetail').innerHTML = `<div class="card"><h2>${favMode ? '★ ' + esc(r.name) : `Perfil de la ruta ${'ABCD'[sel]}`}</h2>${profileChart(r.coords, ms)}
         ${favMode ? `<p class="muted small">${n1(r.km)} km · ${r.up} m+ · ~${hm(estMinutes(r.km, r.up))}</p>` : ''}</div>
       ${seriesHint(r)}
       ${r.climbs.length ? `<div class="card"><h2>Subidas</h2><table class="zones"><tbody>${r.climbs.map((c, i) => `
