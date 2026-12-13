@@ -2,15 +2,21 @@
 import * as store from './store.js';
 import { show, fmtDate, todayISO, hm } from './ui.js';
 import { WORKOUTS, KINDS, buildSession, metrics, target, zoneOf, ZONE_COLORS } from './workouts.js';
-import { generatePlan, PHASES } from './plan.js';
+import { generatePlan, PHASES, DAY_KEYS, weekStartOf } from './plan.js';
+import { parse } from './chat.js';
+import { availOf } from './profile.js';
 import { exportSession } from './export.js';
 
 const W = id => WORKOUTS[id];
 const kindDot = id => `<i class="dot" style="background:${KINDS[W(id).kind].color}"></i>`;
 
-export async function ensurePlan(profile, force = false) {
+// mode: undefined = crear si no existe · 'fresh' = plan nuevo · 'update' = regenerar desde hoy conservando pasado y ajustes.
+export async function ensurePlan(profile, mode) {
   let plan = await store.get('plan');
-  if (!plan || force) { plan = generatePlan(profile); await store.set('plan', plan); }
+  if (!plan || mode === 'fresh') plan = generatePlan(profile);
+  else if (mode === 'update') plan = generatePlan(profile, new Date(), plan);
+  else return plan;
+  await store.set('plan', plan);
   return plan;
 }
 
@@ -99,7 +105,7 @@ export async function planView(profile, weekIdx) {
       <div class="loadbars">${bars.map(b => `<button data-week="${b.i}" class="${b.i === weekIdx ? 'on' : ''} ph-${b.phase}" style="height:${Math.max(8, b.tss / maxT * 56)}px" aria-label="Semana ${b.i + 1}"></button>`).join('')}</div>
       <div class="weeknav">
         <button class="btn ghost" data-week="${weekIdx - 1}" ${weekIdx === 0 ? 'disabled' : ''}>‹</button>
-        <div><b>Semana ${w.n} · ${PHASES[w.phase]}${w.recovery ? ' (descarga)' : ''}</b>
+        <div><b>Semana ${w.n} · ${PHASES[w.phase]}${w.recovery ? ' (descarga)' : ''}${w.adjusted ? ' · ajustada' : ''}</b>
           <span class="muted small">${fmtDate(w.start, { day: 'numeric', month: 'short' })} · ${hm(totals.min)} · TSS ${totals.tss}</span></div>
         <button class="btn ghost" data-week="${weekIdx + 1}" ${weekIdx === plan.weeks.length - 1 ? 'disabled' : ''}>›</button>
       </div>
@@ -112,7 +118,7 @@ export async function planView(profile, weekIdx) {
     if (wk && !wk.disabled) return planView(profile, +wk.dataset.week);
     if (e.target.closest('[data-regen]')) {
       if (!confirm('¿Regenerar el plan desde tu perfil actual? Se sustituirá el plan de ahora.')) return;
-      await ensurePlan(profile, true);
+      await ensurePlan(profile, 'fresh');
       return planView(profile);
     }
     openSession(e, profile, () => planView(profile, weekIdx));
@@ -199,4 +205,91 @@ export async function monthView(profile, ym) {
     if (m) return monthView(profile, m.dataset.ym);
     openSession(e, profile, () => monthView(profile, ym));
   }, 'plan');
+}
+
+// ---------- Ajustar: chat y editor manual de la semana ----------
+const DAY_NAMES_L = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
+const SUGGEST = ['Esta semana no puedo salir', 'Esta semana solo puedo el martes 2 horas', 'La semana que viene puedo 3 días de 1 hora', 'El viernes puedo 60 minutos también', 'Deshacer los cambios de esta semana'];
+const escH = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+
+function targetWeek(plan, offset) {
+  const cur = weekStartOf(new Date());
+  const ws = addDaysISO(cur < plan.start ? plan.start : cur, offset * 7);
+  return plan.weeks.find(w => w.start === ws);
+}
+
+function weekSummary(w) {
+  if (!w.sessions.length) return 'Semana de descanso completo.';
+  return w.sessions.map(s => `• ${fmtDate(s.date, { weekday: 'long' })}: ${W(s.id).name} (${hm(metrics(buildSession(s.id, s.min)).min)})`).join('<br>');
+}
+
+// Aplica un ajuste a una semana y regenera desde hoy. Devuelve la respuesta del entrenador.
+async function applyWeek(profile, offset, avail) {
+  let plan = await ensurePlan(profile);
+  const w = targetWeek(plan, offset);
+  if (!w) return 'Esa semana está fuera de tu plan.';
+  if (avail) plan.overrides[w.start] = avail; else delete plan.overrides[w.start];
+  plan = generatePlan(profile, new Date(), plan);
+  await store.set('plan', plan);
+  const nw = plan.weeks.find(x => x.start === w.start);
+  const label = `semana del ${fmtDate(w.start, { day: 'numeric', month: 'long' })}`;
+  if (!avail) return `Hecho: la ${label} vuelve a tu disponibilidad habitual.<br>${weekSummary(nw)}`;
+  const days = avail.map((m, i) => m ? `${DAY_NAMES_L[i].toLowerCase()} ${hm(m)}` : null).filter(Boolean);
+  const lost = nw.sessions.reduce((t, s) => t + s.min, 0) < (w.target ?? 0) * 0.85;
+  return `Entendido para la ${label}: ${days.length ? days.join(', ') : 'ningún día'}.<br>${weekSummary(nw)}${lost ? '<br><span class="muted">Las dos semanas siguientes recuperarán parte de la carga, sin pasarse.</span>' : ''}`;
+}
+
+export async function coach(profile) {
+  const log = (await store.get('chat')) ?? [{ from: 'bot', html: 'Dime cómo es tu semana y la rehago. Por ejemplo: <i>"esta semana solo puedo el martes 2 horas"</i>, <i>"la semana que viene 3 días de 1 hora"</i> o <i>"esta semana no puedo salir"</i>.' }];
+  show(`<section class="chat">
+      <p class="kicker">Ajustar</p>
+      <h1>Tu entrenador</h1>
+      <div class="msgs">${log.map(m => `<div class="bubble ${m.from}">${m.html}</div>`).join('')}</div>
+      <div class="chips sugg">${SUGGEST.map(q => `<button class="chip" data-q="${q}">${q}</button>`).join('')}</div>
+      <form class="composer"><input name="q" placeholder="Escribe cómo es tu semana…" autocomplete="off"><button class="btn">Enviar</button></form>
+      <button class="btn ghost wide" data-manual>Ajustar una semana a mano</button>
+    </section>`, async e => {
+    const q = e.target.closest('[data-q]');
+    if (q) return send(q.dataset.q);
+    if (e.target.closest('[data-manual]')) return manualWeek(profile, 0);
+  }, 'coach');
+  const msgs = document.querySelector('.msgs'); msgs.lastElementChild?.scrollIntoView({ block: 'end' });
+  document.querySelector('.composer').onsubmit = e => { e.preventDefault(); const v = e.target.q.value.trim(); if (v) send(v); };
+
+  async function send(text) {
+    const r = parse(text, availOf(profile.answers), DAY_KEYS.indexOf(profile.answers.longDay));
+    const reply = !r ? 'No te he entendido del todo. Prueba con días y horas, por ejemplo <i>"martes y jueves 1 h y el sábado 3 h"</i>, o ajusta la semana a mano con el botón de abajo.'
+      : await applyWeek(profile, r.week, r.reset ? null : r.avail);
+    log.push({ from: 'me', html: escH(text) }, { from: 'bot', html: reply });
+    await store.set('chat', log.slice(-40));
+    coach(profile);
+  }
+}
+
+async function manualWeek(profile, offset) {
+  const plan = await ensurePlan(profile);
+  const w = targetWeek(plan, offset);
+  if (!w) return coach(profile);
+  const cur = plan.overrides[w.start] ?? availOf(profile.answers);
+  show(`<section>
+      <button class="back" data-back>‹ Ajustar</button>
+      <h1>Semana del ${fmtDate(w.start, { day: 'numeric', month: 'long' })}</h1>
+      <div class="seg"><button ${offset === 0 ? 'class="on"' : 'data-off="0"'}>Esta semana</button><button ${offset === 1 ? 'class="on"' : 'data-off="1"'}>La siguiente</button></div>
+      <p class="sub" style="margin-top:12px">Minutos que puedes entrenar cada día de esta semana (vacío = no puedes).</p>
+      <div class="daymins">${DAY_NAMES_L.map((d, i) => `<label><span>${d.slice(0, 3)}</span><input inputmode="numeric" type="number" min="0" step="5" data-d="${i}" value="${cur[i] || ''}" placeholder="—"><em>min</em></label>`).join('')}</div>
+      <button class="btn wide" data-save>Rehacer la semana</button>
+      <button class="btn ghost wide" data-reset>Volver a mi disponibilidad habitual</button>
+    </section>`, async e => {
+    if (e.target.closest('[data-back]')) return coach(profile);
+    const off = e.target.closest('[data-off]');
+    if (off) return manualWeek(profile, +off.dataset.off);
+    const save = e.target.closest('[data-save]'), reset = e.target.closest('[data-reset]');
+    if (!save && !reset) return;
+    const avail = [...document.querySelectorAll('.daymins input')].map(i => +i.value || 0);
+    const reply = await applyWeek(profile, offset, reset ? null : avail);
+    const log = (await store.get('chat')) ?? [];
+    log.push({ from: 'me', html: reset ? 'Vuelve a mi disponibilidad habitual' : 'Ajuste manual de la semana' }, { from: 'bot', html: reply });
+    await store.set('chat', log.slice(-40));
+    coach(profile);
+  });
 }

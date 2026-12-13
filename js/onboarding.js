@@ -1,5 +1,6 @@
 // Onboarding: 9 pasos definidos como datos y un único renderizador.
 import * as store from './store.js';
+import { availOf } from './profile.js';
 
 const DAYS = [['L', 'Lun'], ['M', 'Mar'], ['X', 'Mié'], ['J', 'Jue'], ['V', 'Vie'], ['S', 'Sáb'], ['D', 'Dom']];
 
@@ -37,10 +38,8 @@ export const STEPS = [
     { k: 'eventKm', label: 'Distancia', type: 'number', unit: 'km', min: 1, max: 1000, show: a => a.goal === 'event' },
     { k: 'eventElev', label: 'Desnivel', type: 'number', unit: 'm', min: 0, max: 10000, optional: true, show: a => a.goal === 'event' }
   ]},
-  { title: 'Disponibilidad', sub: 'Tu plan se ajusta a tu semana, no al revés.', fields: [
-    { k: 'days', label: 'Días que puedes entrenar', type: 'multi', opts: DAYS },
-    { k: 'weekdayMin', label: 'Tiempo por día entre semana', type: 'number', unit: 'min', min: 15, max: 300, step: 5 },
-    { k: 'weekendMin', label: 'Tiempo por día el fin de semana', type: 'number', unit: 'min', min: 15, max: 480, step: 5 },
+  { title: 'Disponibilidad', sub: 'Es tu máximo de cada día: el plan elige qué días usar según la carga que toque.', fields: [
+    { k: 'avail', label: 'Minutos que puedes entrenar cada día (vacío = ese día no)', type: 'daymins' },
     { k: 'longDay', label: 'Día de la salida larga', type: 'select', opts: DAYS },
     { k: 'trainerDays', label: 'Días de rodillo', type: 'multi', opts: DAYS, optional: true, show: a => a.trainer }
   ]},
@@ -77,6 +76,8 @@ function fieldHTML(f, a) {
       `<button type="button" class="chip${v === val ? ' on' : ''}" data-k="${f.k}" data-v="${val}">${esc(txt)}</button>`).join('')}</div></div>`;
     case 'multi': return `<div class="field">${head}<div class="chips">${f.opts.map(([val, txt]) =>
       `<button type="button" class="chip${(v ?? []).includes(val) ? ' on' : ''}" data-k="${f.k}" data-v="${val}" data-multi>${esc(txt)}</button>`).join('')}</div></div>`;
+    case 'daymins': return `<div class="field">${head}<div class="daymins">${DAYS.map(([d, t], i) =>
+      `<label><span>${t}</span><input inputmode="numeric" type="number" min="0" max="600" step="5" data-k="avail" data-d="${i}" value="${esc((v ?? [])[i] || '')}" placeholder="—"><em>min</em></label>`).join('')}</div></div>`;
     case 'toggle': return `<div class="field row">${head}<button type="button" class="switch${v ? ' on' : ''}" data-k="${f.k}" data-toggle aria-pressed="${!!v}"></button></div>`;
   }
 }
@@ -85,6 +86,7 @@ function missing(step, a) {
   for (const f of step.fields) {
     if (!visible(f, a) || f.optional || f.type === 'toggle') continue;
     const v = a[f.k];
+    if (f.type === 'daymins') { if (!(v ?? []).some(m => +m >= 30)) return 'al menos un día con 30 min o más'; continue; }
     if (v == null || v === '' || (Array.isArray(v) && !v.length)) return f.label;
     if (f.type === 'number' && ((f.min != null && +v < f.min) || (f.max != null && +v > f.max)))
       return `${f.label} (entre ${f.min} y ${f.max} ${f.unit ?? ''})`;
@@ -101,6 +103,7 @@ export async function runOnboarding(root, onDone, opts = {}) {
   let { i, a } = draft;
   // Valores por defecto de los interruptores.
   for (const s of STEPS) for (const f of s.fields) if (f.type === 'toggle' && a[f.k] == null) a[f.k] = f.def ?? false;
+  if (!Array.isArray(a.avail)) a.avail = a.days ? availOf(a) : Array(7).fill(0);
 
   const save = () => single ? null : store.set('onboardingDraft', { i, a });
 
@@ -148,7 +151,8 @@ export async function runOnboarding(root, onDone, opts = {}) {
 
   root.oninput = e => {
     const k = e.target.dataset.k;
-    if (k) { a[k] = e.target.value; save(); }
+    if (k === 'avail') { a.avail[+e.target.dataset.d] = +e.target.value || 0; save(); }
+    else if (k) { a[k] = e.target.value; save(); }
   };
 
   render();

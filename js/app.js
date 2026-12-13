@@ -3,7 +3,8 @@ import { runOnboarding, STEPS } from './onboarding.js';
 import { buildProfile, LEVEL_NAMES } from './profile.js';
 import { exportBackup, importBackup, backupAgeDays } from './backup.js';
 import { root, show, nav, fmtDate } from './ui.js';
-import { today, planView, ensurePlan } from './planui.js';
+import { today, planView, ensurePlan, coach } from './planui.js';
+import { availOf } from './profile.js';
 
 const GOALS = Object.fromEntries(STEPS[4].fields[0].opts);
 const DAY_NAMES = { L: 'Lun', M: 'Mar', X: 'Mié', J: 'Jue', V: 'Vie', S: 'Sáb', D: 'Dom' };
@@ -48,8 +49,8 @@ async function home() {
       </div>
       <div class="card"><h2>Objetivo</h2><p>${goal}</p></div>
       <div class="card"><h2>Tu semana</h2>
-        <p>${(a.days ?? []).map(d => DAY_NAMES[d]).join(' · ')}</p>
-        <p class="muted">Salida larga: ${DAY_NAMES[a.longDay]} · ${a.weekdayMin} min entre semana · ${a.weekendMin} min fin de semana</p>
+        <p>${availOf(a).map((m, i) => m ? `${Object.values(DAY_NAMES)[i]} ${m}′` : null).filter(Boolean).join(' · ')}</p>
+        <p class="muted">Salida larga preferida: ${DAY_NAMES[a.longDay]}</p>
       </div>
       ${p.level === 3 ? `<div class="card"><h2>Zonas de potencia</h2>${zonesTable(p.powerZones, 'W')}</div>` : ''}
       ${p.level >= 2 && p.hrZones.length ? `<div class="card"><h2>Zonas de frecuencia cardíaca</h2>${zonesTable(p.hrZones, 'ppm')}</div>` : ''}
@@ -87,7 +88,7 @@ async function editMenu() {
     runOnboarding(root, async a => {
       const np = buildProfile(a, p);
       await store.set('profile', np);
-      if (confirm('Perfil guardado. ¿Regenerar el plan con tus nuevos datos?')) await ensurePlan(np, true);
+      await ensurePlan(np, 'update');
       home();
     }, { only: +t.dataset.step, answers: p.answers, onCancel: editMenu });
   });
@@ -147,7 +148,7 @@ function onboarding() {
   runOnboarding(root, async answers => {
     const np = buildProfile(answers, await store.get('profile'));
     await store.set('profile', np);
-    await ensurePlan(np, true);
+    await ensurePlan(np, (await store.get('plan')) ? 'update' : 'fresh');
     go('today');
   });
 }
@@ -164,6 +165,7 @@ async function go(tab) {
   const p = await store.get('profile');
   if (tab === 'today') return today(p);
   if (tab === 'plan') return planView(p);
+  if (tab === 'coach') return coach(p);
   home();
 }
 nav.go = go;

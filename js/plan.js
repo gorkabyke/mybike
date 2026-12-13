@@ -1,114 +1,161 @@
-// Generador del plan: periodización por bloques y reparto de sesiones en la semana.
-const DAY_KEYS = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];          // índice 0 = lunes
-export const PHASES = {
-  base: 'Base', build: 'Construcción', peak: 'Pico', consol: 'Consolidación', taper: 'Puesta a punto'
-};
+// Generador del plan. La disponibilidad de cada día es capacidad, no obligación:
+// cada semana calcula la carga objetivo, coloca primero la salida larga y las sesiones
+// clave donde caben y solo rellena otros días si hace falta.
+import { availOf } from './profile.js';
+
+export const DAY_KEYS = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];      // índice 0 = lunes
+export const PHASES = { base: 'Base', build: 'Construcción', peak: 'Pico', consol: 'Consolidación', taper: 'Puesta a punto' };
 
 const iso = d => d.toISOString().slice(0, 10);
 const addDays = (d, n) => { const x = new Date(d); x.setUTCDate(x.getUTCDate() + n); return x; };
-const dayIdx = d => (d.getUTCDay() + 6) % 7;                     // lunes = 0
+const dayIdx = d => (d.getUTCDay() + 6) % 7;
+const r5 = m => Math.round(m / 5) * 5;
+const dist = (x, y) => { const d = Math.abs(x - y); return Math.min(d, 7 - d); };
 
+export function weekStartOf(date) {
+  const t = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+  return iso(addDays(t, -dayIdx(t)));
+}
 function mondayOnOrAfter(today) {
   const t = new Date(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()));
   return addDays(t, (7 - dayIdx(t)) % 7);
 }
 
-// Fases de cada semana.
 function phasesFor(n, isEvent) {
-  const out = [];
   if (isEvent) {
     const peak = n >= 6 ? 2 : 1, build = Math.max(1, Math.round((n - 1 - peak) * 0.45)), base = Math.max(0, n - 1 - peak - build);
-    out.push(...Array(base).fill('base'), ...Array(build).fill('build'), ...Array(peak).fill('peak'), 'taper');
-  } else {
-    const base = Math.round(n * 0.4), build = Math.round(n * 0.35);
-    out.push(...Array(base).fill('base'), ...Array(build).fill('build'), ...Array(n - base - build).fill('consol'));
+    return [...Array(base).fill('base'), ...Array(build).fill('build'), ...Array(peak).fill('peak'), 'taper'].slice(-n);
   }
-  return out.slice(-n);
+  const base = Math.round(n * 0.4), build = Math.round(n * 0.35);
+  return [...Array(base).fill('base'), ...Array(build).fill('build'), ...Array(n - base - build).fill('consol')];
 }
 
-// Sesiones clave por fase y objetivo (hasta 2 por semana).
-function keysFor(phase, goal, a, weekIdx) {
-  const climby = (+a.eventElev || 0) >= 1500;
-  const alt = weekIdx % 2;
+function keysFor(phase, goal, a, w) {
+  const climby = (+a.eventElev || 0) >= 1500, alt = w % 2;
   switch (phase) {
     case 'base': return goal === 'comeback' ? ['z2cad'] : goal === 'ftp' ? ['ss', 'tempo'] : ['tempo', alt ? 'sprint' : 'z2cad'];
-    case 'build': return goal === 'endurance' || goal === 'weight' ? ['ss', climby ? 'climb' : 'thr']
-      : [alt ? 'ou' : 'thr', climby && alt ? 'climb' : 'vo2'];
+    case 'build': return goal === 'endurance' || goal === 'weight' ? ['ss', climby ? 'climb' : 'thr'] : [alt ? 'ou' : 'thr', climby && alt ? 'climb' : 'vo2'];
     case 'peak': return [alt ? 'vo2_30' : 'vo2', goal === 'event' ? 'ou' : 'anaer'];
     case 'consol': return [alt ? 'vo2' : 'thr', 'ss'];
     case 'taper': return [];
   }
 }
 const LONG = { base: 'long', build: 'long_tempo', peak: 'long_ss', consol: 'long_tempo', taper: 'z2' };
+// Minutos mínimos de cada sesión clave.
+const KEY_MIN = { ss: 50, tempo: 55, thr: 55, ou: 60, vo2: 50, vo2_30: 50, anaer: 50, sprint: 45, climb: 55, z2cad: 45, test20: 60, ramp: 40, openers: 30 };
+const KEY_MAX = 90;
 
-// Distancia circular entre días de la semana.
-const dist = (x, y) => { const d = Math.abs(x - y); return Math.min(d, 7 - d); };
-
-export function generatePlan(profile, today = new Date()) {
-  const a = profile.answers;
-  const days = DAY_KEYS.map((k, i) => (a.days ?? []).includes(k) ? i : -1).filter(i => i >= 0);
-  const longIdx = DAY_KEYS.indexOf(a.longDay);
-  const minutesFor = i => i >= 5 ? +a.weekendMin : +a.weekdayMin;
+// Estructura del plan (inicio, nº de semanas y fases): solo cambia si cambia el objetivo.
+function structure(a, today) {
   const start = mondayOnOrAfter(today);
   const isEvent = a.goal === 'event' && a.eventDate;
-  const eventDate = isEvent ? new Date(a.eventDate + 'T00:00:00Z') : null;
-  const n = isEvent ? Math.max(3, Math.min(40, Math.floor((eventDate - start) / 864e5 / 7) + 1)) : 12;
-  const phases = phasesFor(n, isEvent);
+  const ev = isEvent ? new Date(a.eventDate + 'T00:00:00Z') : null;
+  const n = isEvent ? Math.max(3, Math.min(40, Math.floor((ev - start) / 864e5 / 7) + 1)) : 12;
+  return { start: iso(start), n, phases: phasesFor(n, isEvent), sig: `${a.goal}|${a.eventDate ?? ''}` };
+}
+
+// Genera el plan, o lo regenera desde la semana actual conservando el pasado y los ajustes (prev).
+export function generatePlan(profile, today = new Date(), prev = null) {
+  const a = profile.answers;
+  const st0 = structure(a, today);
+  const keep = prev && prev.sig === st0.sig;
+  const st = keep ? { start: prev.start, n: prev.weeks.length, phases: prev.weeks.map(w => w.phase), sig: prev.sig } : st0;
+  const overrides = keep ? prev.overrides ?? {} : {};
+  const fromWeek = keep ? weekStartOf(today) : st.start;
+  const base = availOf(a);
+  const isEvent = a.goal === 'event' && a.eventDate;
   const testId = (a.trainerDays ?? []).length ? 'ramp' : 'test20';
-  let cycle = 0;
+  const startD = new Date(st.start + 'T00:00:00Z');
+  const capacity0 = base.reduce((s, m) => s + m, 0);
+  const vol0 = Math.min(capacity0, Math.max(120, (+a.hours || 4) * 60));
+  let cycle = 0, debt = 0;
 
-  const weeks = phases.map((phase, w) => {
-    // Semana de descarga cada 4 (nunca en pico ni puesta a punto).
-    cycle = phases[w - 1] === phase ? cycle + 1 : 0;
-    const recovery = (w + 1) % 4 === 0 && (phase === 'base' || phase === 'build' || phase === 'consol');
-    let factor = recovery ? 0.6 : phase === 'taper' ? 0.55 : phase === 'peak' ? 0.9 : [0.8, 0.9, 1][cycle % 3];
+  const weeks = st.phases.map((phase, w) => {
+    const ws = iso(addDays(startD, w * 7));
+    cycle = st.phases[w - 1] === phase ? cycle + 1 : 0;
+    if (ws < fromWeek && prev?.weeks[w]) return prev.weeks[w];            // el pasado no se toca
+
+    const recovery = (w + 1) % 4 === 0 && ['base', 'build', 'consol'].includes(phase);
+    let factor = recovery ? 0.6 : phase === 'taper' ? 0.55 : phase === 'peak' ? 0.95 : [0.85, 0.93, 1][cycle % 3];
     if (a.goal === 'comeback' && w < 2) factor *= 0.7;
+    const avail = overrides[ws] ?? base;
+    const capacity = avail.reduce((s, m) => s + m, 0);
+    const ideal = r5(Math.min(capacity0, vol0 * (1 + 0.03 * w)) * factor);     // carga sin ajustes
 
-    // Sesiones clave de la semana.
-    let keys = recovery ? [] : keysFor(phase, a.goal, a, w).slice(0, days.length >= 4 ? 2 : 1);
-    const needsTest = profile.level === 3 && ((w === 0 && profile.ftpEstimated) || (recovery && phases[w + 1] && phases[w + 1] !== phase));
+    // Equilibrio: parte de lo perdido antes (máx. +15 %), nunca en descarga ni puesta a punto.
+    let extra = 0;
+    if (debt > 0 && !recovery && phase !== 'taper') { extra = Math.min(debt * 0.5, ideal * 0.15); debt -= extra; }
+    debt *= 0.5;
+    const target = Math.min(capacity, ideal + extra);
+
+    let keys = recovery ? [] : keysFor(phase, a.goal, a, w).slice(0, capacity >= 240 ? 2 : 1);
+    const needsTest = profile.level === 3 && ((w === 0 && profile.ftpEstimated) || (recovery && st.phases[w + 1] && st.phases[w + 1] !== phase));
     if (needsTest) keys = [testId, ...keys].slice(0, Math.max(1, keys.length));
 
-    // Reparto: salida larga en su día; claves lo más separadas posible de otros días duros.
-    const plan = {};
-    const longDay = days.includes(longIdx) ? longIdx : days.reduce((b, i) => minutesFor(i) > minutesFor(b) ? i : b, days[0]);
-    if (longDay != null) plan[longDay] = recovery ? 'z2' : LONG[phase];
-    const hard = longDay != null && !recovery ? [longDay] : [];
-    for (const k of keys) {
-      const free = days.filter(i => plan[i] == null);
-      if (!free.length) break;
-      const best = free.reduce((b, i) => {
-        const s = hard.length ? Math.min(...hard.map(h => dist(i, h))) : 7;
-        const sb = hard.length ? Math.min(...hard.map(h => dist(b, h))) : 7;
-        return s > sb ? i : b;
-      }, free[0]);
-      plan[best] = k; hard.push(best);
-    }
-    // Resto: resistencia, o recuperación si va justo detrás de un día duro.
-    for (const i of days) if (plan[i] == null)
-      plan[i] = days.length >= 4 && hard.includes((i + 6) % 7) ? 'rec' : 'z2';
+    const sessions = allocate(avail, target, keys, recovery ? 'z2' : LONG[phase], a)
+      .map(s => ({ ...s, date: iso(addDays(startD, w * 7 + s.day)), indoor: (a.trainerDays ?? []).includes(DAY_KEYS[s.day]) }));
 
-    const sessions = days.map(i => {
-      const date = iso(addDays(start, w * 7 + i));
-      const id = plan[i];
-      const base = minutesFor(i) * (id.startsWith('test') || id === 'ramp' ? 1 : factor);
-      return { date, id, min: Math.max(30, Math.round(base / 5) * 5), indoor: (a.trainerDays ?? []).includes(DAY_KEYS[i]) };
-    });
+    const planned = sessions.reduce((t, s) => t + s.min, 0);
+    if (overrides[ws]) debt += Math.max(0, ideal - planned);
 
-    // Semana del evento: el evento en su fecha y activación el día disponible anterior.
-    if (isEvent && w === n - 1) {
-      const ev = iso(eventDate);
-      const before = sessions.filter(s => s.date < ev);
-      for (const s of sessions) if (s.date > ev) s.id = 'rec';
-      if (before.length) Object.assign(before.at(-1), { id: 'openers', min: 45 });
-      const e = sessions.find(s => s.date === ev);
-      const evMin = Math.round((+a.eventKm || 100) / 25 * 60);
-      if (e) Object.assign(e, { id: 'event', min: evMin });
-      else sessions.push({ date: ev, id: 'event', min: evMin, indoor: false });
-      sessions.sort((x, y) => x.date.localeCompare(y.date));
-    }
-    return { n: w + 1, phase, recovery, start: iso(addDays(start, w * 7)), sessions };
+    if (isEvent && w === st.n - 1) eventWeek(sessions, a);
+    sessions.forEach(s => delete s.day);
+    return { n: w + 1, phase, recovery, start: ws, adjusted: !!overrides[ws], target: r5(target), sessions };
   });
 
-  return { createdAt: new Date().toISOString(), goal: a.goal, start: iso(start), weeks };
+  return { createdAt: prev?.createdAt ?? new Date().toISOString(), updatedAt: new Date().toISOString(),
+    goal: a.goal, sig: st.sig, start: st.start, overrides, weeks };
+}
+
+// Reparte una semana: salida larga → sesiones clave → relleno, respetando minutos y separando días duros.
+function allocate(avail, target, keys, longId, a) {
+  const days = avail.map((m, i) => m >= 30 ? i : -1).filter(i => i >= 0);
+  const plan = [], hard = [];
+  let left = target;
+  const free = () => days.filter(i => !plan.some(s => s.day === i));
+  const sep = i => hard.length ? Math.min(...hard.map(h => dist(i, h))) : 7;
+
+  // 1. Salida larga: en su día si caben ≥ 90 min; si no, en el día con más tiempo.
+  const longPref = DAY_KEYS.indexOf(a.longDay);
+  const longDay = avail[longPref] >= 90 ? longPref : days.filter(i => avail[i] >= 90).sort((x, y) => avail[y] - avail[x])[0];
+  if (longDay != null && left >= 75) {
+    const min = r5(Math.min(avail[longDay], Math.max(90, left * 0.4)));
+    const id = longId !== 'long' && longId !== 'z2' && min < 100 ? 'long' : longId;
+    plan.push({ day: longDay, id, min }); left -= min;
+    if (id !== 'z2') hard.push(longDay);
+  }
+
+  // 2. Sesiones clave donde quepan, lo más separadas posible de otros días duros.
+  for (const k of keys) {
+    const need = KEY_MIN[k];
+    if (left < need && plan.length) break;
+    const cands = free().filter(i => avail[i] >= need);
+    if (!cands.length) continue;
+    const best = cands.reduce((b, i) => sep(i) > sep(b) || (sep(i) === sep(b) && avail[i] > avail[b]) ? i : b);
+    const min = r5(Math.max(need, Math.min(avail[best], KEY_MAX, left)));
+    plan.push({ day: best, id: k, min }); left -= min; hard.push(best);
+  }
+
+  // 3. Relleno con resistencia solo si queda carga: primero días no pegados a uno duro.
+  const rest = free().sort((x, y) => (sep(y) > 1) - (sep(x) > 1) || avail[y] - avail[x]);
+  for (const i of rest) {
+    if (left < 30) break;
+    const min = r5(Math.min(avail[i], left, 150));
+    if (min < 30) continue;
+    plan.push({ day: i, id: sep(i) === 1 && min <= 60 ? 'rec' : 'z2', min }); left -= min;
+  }
+  return plan.sort((x, y) => x.day - y.day);
+}
+
+// Semana del evento: el evento en su fecha, activación el día anterior disponible, suave después.
+function eventWeek(sessions, a) {
+  const ev = a.eventDate;
+  for (const s of sessions) if (s.date > ev) s.id = 'rec';
+  const before = sessions.filter(s => s.date < ev);
+  if (before.length) Object.assign(before.at(-1), { id: 'openers', min: 45 });
+  const evMin = Math.round((+a.eventKm || 100) / 25 * 60);
+  const e = sessions.find(s => s.date === ev);
+  if (e) Object.assign(e, { id: 'event', min: evMin });
+  else sessions.push({ date: ev, id: 'event', min: evMin, indoor: false });
+  sessions.sort((x, y) => x.date.localeCompare(y.date));
 }

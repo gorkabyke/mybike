@@ -17,6 +17,12 @@ const HR_ZONES = [
   ['Z5', 'Máximo', 0.90, 1.00]
 ];
 
+// Minutos disponibles por día (L..D). Compatible con perfiles antiguos (días + minutos entre semana / finde).
+export function availOf(a) {
+  if (Array.isArray(a.avail)) return a.avail.map(m => +m || 0);
+  return ['L', 'M', 'X', 'J', 'V', 'S', 'D'].map((d, i) => (a.days ?? []).includes(d) ? +(i >= 5 ? a.weekendMin : a.weekdayMin) || 0 : 0);
+}
+
 const num = v => (v === '' || v == null || isNaN(+v)) ? null : +v;
 
 // prev = perfil anterior (al editar): conserva la fecha de alta y el historial.
