@@ -1,5 +1,5 @@
 // Service worker: guarda la app para que abra sin conexión.
-const VERSION = 'mybike-v7';
+const VERSION = 'mybike-v8';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/store.js', 'js/onboarding.js', 'js/profile.js', 'js/backup.js', 'js/ui.js', 'js/workouts.js', 'js/plan.js', 'js/planui.js', 'js/export.js', 'js/chat.js', 'js/analysis.js', 'js/progress.js',

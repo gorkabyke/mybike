@@ -55,11 +55,14 @@ function pickDays(n, base, longDay) {
 
 export function parse(text, base, longDay) {
   const t = norm(text);
-  const week = /(semana que viene|pr[oó]xima semana|siguiente semana)/.test(t) ? 1 : 0;
+  const ahead = t.match(/(?:dentro de|en) (\d|una|dos|tres) semanas?/);
+  const week = ahead ? Math.min(3, NUM_WORDS[ahead[1]] ?? +ahead[1]) : /(semana que viene|pr[oó]xima semana|siguiente semana)/.test(t) ? 1 : 0;
 
   if (/(deshacer|restaura|vuelve a lo normal|como siempre|lo de siempre)/.test(t)) return { week, reset: true };
   if (/(no puedo (salir|entrenar|montar)?\s*(ning[uú]n d[ií]a|nada|esta semana|la semana)|ning[uú]n d[ií]a|semana (libre|sin entrenar)|no voy a poder (salir|entrenar))/.test(t)
       && !dayMentions(t).length) return { week, avail: Array(7).fill(0) };
+  if (/no (puedo|podr[eé]|voy a poder) (salir|entrenar|montar)/.test(t) && !dayMentions(t).length && !durations(t).length && !/\bd[ií]as?\b/.test(t))
+    return { week, avail: Array(7).fill(0) };
 
   const durs = durations(t);
   const mentions = dayMentions(t);
