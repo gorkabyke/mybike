@@ -511,7 +511,7 @@ export async function planRoutes(start, km, pref, need, tracks, onStep = () => {
   const pool = fresh.filter(r => r.km >= km * 0.6 && r.km <= km * 1.5 && r.traffic / r.km <= 0.2 && r.ovl <= 0.35 && cityOk(r))
     .sort((a, b) => b.score - a.score);
   // Sin ninguna buena: las 2 con menos ciudad (avisando), mejor que ninguna.
-  if (!ownOk.length && !pool.length) pool.push(...fresh.filter(r => r.km >= km * 0.5 && r.km <= km * 1.8 && r.traffic / r.km <= 0.35 && r.ovl <= 0.5)
+  if (!ownOk.length && !pool.length) pool.push(...fresh.filter(r => r.km >= km * 0.5 && r.km <= km * 1.8 && r.traffic / r.km <= 0.35 && r.ovl <= 0.7)
     .sort((a, b) => a.cityKm / a.km - b.cityKm / b.km).slice(0, 2).map(r => ({ ...r, partial: true })));
   if (!ownOk.length && !pool.length) throw new Error(ctx.minCity > km * 0.5
     ? `Desde aquí hacen falta unos ${Math.round(ctx.minCity)} km solo para salir de la ciudad y volver: con ${km} km no da. Prueba con más km o con otro punto de salida.`

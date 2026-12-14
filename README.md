@@ -14,3 +14,4 @@ Rutas 4b+: planificador nuevo (evita ciudades y tráfico, usa tus salidas de Str
 Fase 5: adaptación del plan (sesión fallada recolocada, recuperación por frescura baja o fatiga, chequeo diario, subida de carga y nuevo FTP propuestos, previsión de forma para el evento, historial con deshacer).
 Fase 6: entrenador con IA (Gemini, clave solo en el móvil): chat con tus datos, cambios del plan en lenguaje natural con deshacer y resumen semanal.
 Prueba completa (v23): rutas sin recorridos rotos ni de más ciudad de la necesaria (máx. 3), fondos con tempo en llano, IA más rápida (Gemini 3.x pensando poco), chequeo diario en la copia y nombres de Strava con símbolos.
+Rutas (v24): mancha urbana real de cualquier ciudad por densidad de calles (OpenFreeMap), llanos más cortos si hace falta y, si no hay ruta perfecta, las que menos ciudad tienen avisando de los km urbanos.
