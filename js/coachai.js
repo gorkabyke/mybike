@@ -107,7 +107,7 @@ Puedes cambiar el plan con "actions" (solo si el ciclista lo pide o lo acepta cl
 - rest {dates}: descanso total esos días.
 - soften {week_start, factor 0.6-0.9}: semana más suave (menos carga y una sola sesión exigente).
 - move {from, to}: mover la sesión de un día a otro de la misma semana.
-- scale {week_start, factor 0.85-1.1}: subir o bajar la carga desde esa semana en adelante.
+- scale {week_start, to?, factor 0.85-1.1}: subir o bajar la carga desde esa semana (hasta la semana de "to" si se indica; si no, en adelante).
 Nunca cambies días pasados. Cada acción lleva "summary": una frase en castellano que explique el cambio.
 Tras aplicarse, el plan se reparte solo (las sesiones clave tienen prioridad). En "reply" cuenta qué vas a cambiar y por qué.`;
 
@@ -147,7 +147,7 @@ export function toChange(actions, plan, profile) {
       if (s && s.id !== 'event') { mods.push({ kind: 'swap', week: wsOf(x.from), from: x.from, to: x.to, id: s.id }); ok = true; }
     } else if (x.type === 'scale' && isoOk(x.week_start)) {
       const ws = wsOf(x.week_start < t ? t : x.week_start);
-      mods.push({ kind: 'scale', from: ws, f: clamp(x.factor, 0.85, 1.1), at: t }); ok = true;
+      mods.push({ kind: 'scale', from: ws, ...(isoOk(x.to) ? { until: wsOf(x.to) } : {}), f: clamp(x.factor, 0.85, 1.1), at: t }); ok = true;
     }
     if (ok) texts.push(x.summary);
   }

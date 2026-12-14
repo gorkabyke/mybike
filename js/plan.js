@@ -82,7 +82,7 @@ export function generatePlan(profile, today = new Date(), prev = null) {
     let factor = recovery ? 0.6 : phase === 'taper' ? 0.55 : phase === 'peak' ? 0.95 : [0.85, 0.93, 1][cycle % 3];
     if (a.goal === 'comeback' && w < 2) factor *= 0.7;
     // Adaptación (fase 5): subidas de carga aceptadas y semanas suavizadas por fatiga.
-    for (const m of mods) if (m.kind === 'scale' && m.from <= ws && phase !== 'taper') factor *= m.f;
+    for (const m of mods) if (m.kind === 'scale' && m.from <= ws && (!m.until || ws <= m.until) && phase !== 'taper') factor *= m.f;
     const soft = mods.find(m => m.kind === 'soften' && m.week === ws);
     if (soft) factor *= soft.f;
     let avail = overrides[ws] ?? base;
