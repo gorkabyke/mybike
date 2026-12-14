@@ -287,11 +287,10 @@ function evaluate(r, ctx) {
   const climbs = detectClimbs(r.coords, sm);
   const best = climbs.map(c => ({ c, t: climbMinutes(c, need.watts, need.kg) })).sort((a, b) => b.t - a.t)[0];
   // Solo cuentan los llanos fuera de la ciudad (sin semáforos ni cruces cada pocos metros).
-  const flats = pref === 'flat' ? detectFlats(r.coords, sm).filter(f => {
-    const seg = r.coords.slice(f.from, f.to + 1), st = Math.max(1, Math.floor(seg.length / 40));
-    let n = 0, c = 0; for (let i = 0; i < seg.length; i += st) { n++; if (inCity(cities, seg[i])) c++; }
-    return n && c / n < 0.15;
-  }) : [];
+  // Con algo más de suavizado y tolerancia (el relieve de los servicios de rutas tiene ruido: puentes, pasos elevados)
+  // y uniendo llanos separados por cortes de menos de 600 m.
+  const flats = pref === 'flat' ? mergeFlats(detectFlats(r.coords, { smooth: r.dem ? 5 : 4, maxGrade: 2.5, minKm: 1 })
+    .flatMap(f => outsideCity(f, r.coords, cities))).filter(f => f.km >= 2) : [];
   const needKm = need.min / 60 * speedAt(need.watts, 0, need.kg);
   const step = Math.max(1, Math.floor(r.coords.length / 400));
   let fam = 0, n = 0; for (let i = 0; i < r.coords.length; i += step) { n++; if (roads.known(r.coords[i])) fam++; }
@@ -305,14 +304,37 @@ function evaluate(r, ctx) {
     : pref === 'flat' ? Math.min((o.flat?.km ?? 0) / Math.max(needKm, 2), 2) * 4 - Math.min(4, o.up / o.km / 5) : 0;
   o.score = terrain + 4 * o.fam - 12 * extraCity - 4 * urban / o.km - 12 * traffic / o.km - 8 * o.ovl - 4 * Math.abs(o.km - km) / km;
   o.bad = extraCity > 0.25 || traffic / o.km > 0.2 || o.ovl > 0.35 || o.km > km * 1.5 || o.km < km * 0.6;
-  o.fits = pref === 'climb' ? o.climbMin >= need.min * 0.8 : pref === 'flat' ? (o.flat?.km ?? 0) >= needKm * 0.8 : true;
+  o.fits = pref === 'climb' ? o.climbMin >= need.min * 0.8 : pref === 'flat' ? (o.flat?.km ?? 0) >= Math.min(needKm * 0.6, 6) : true;
   return o;
+}
+
+// Parte un tramo llano en sus trozos fuera de la ciudad.
+function outsideCity(f, coords, cities) {
+  const out = []; let km = f.startKm, run = null;
+  for (let i = f.from; i < Math.min(f.to, coords.length - 1); i++) {
+    const out_ = !inCity(cities, coords[i]);
+    if (out_ && !run) run = { startKm: km, from: i, up: 0 };
+    if (!out_ && run) { out.push({ ...run, endKm: km, km: +(km - run.startKm).toFixed(2), to: i }); run = null; }
+    km += hav(coords[i], coords[i + 1]);
+  }
+  if (run) out.push({ ...run, endKm: km, km: +(km - run.startKm).toFixed(2), to: f.to });
+  return out;
+}
+// Une tramos llanos consecutivos separados por cortes cortos (cruces, puentes).
+function mergeFlats(list) {
+  const s = [...list].sort((a, b) => a.startKm - b.startKm), out = [];
+  for (const f of s) {
+    const l = out.at(-1);
+    if (l && f.startKm - l.endKm < 0.6) Object.assign(l, { endKm: f.endKm, km: +(f.endKm - l.startKm).toFixed(2), to: f.to, up: l.up + f.up });
+    else out.push({ ...f });
+  }
+  return out.sort((a, b) => b.km - a.km);
 }
 
 // Tramos llanos candidatos según el modelo de relieve: rectas de unos needKm km, en tierra,
 // fuera de la ciudad y con muy poco desnivel, a una distancia que permita ir y volver con los km pedidos.
 async function flatTargets(start, km, needKm, cities) {
-  const L = Math.max(4, Math.min(12, needKm)), maxD = Math.max(4, (km * 1.1 - L) / 2.5), cands = [];
+  const L = Math.max(4, Math.min(12, needKm)), maxD = Math.max(5, (km * 1.5 - L) / 2.5), cands = [];
   for (let b = 0; b < 360; b += 20) {
     const minD = escapeKm(cities, start, b) + L / 2;
     for (let d = Math.max(3, minD); d <= maxD; d += 2) {
@@ -383,7 +405,8 @@ export async function planRoutes(start, km, pref, need, tracks, onStep = () => {
       const [A, B] = hav(st.pt ?? start, t.a) <= hav(st.pt ?? start, t.b) ? [t.a, t.b] : [t.b, t.a];
       const k = p => Object.assign([...p], { keep: true });
       const r = await viaRoute(start, [...(st.pt ? [st.pt] : []), k(A), k(t.mid), k(B), ...(st.pt ? [st.pt] : [])], roads, cities);
-      return evaluate({ ...r, flatTarget: t }, ctx);
+      // Salir hacia el llano obliga a cruzar ciudad en esa dirección: no se penaliza más de lo inevitable.
+      return evaluate({ ...r, flatTarget: t }, { ...ctx, minCity: Math.max(ctx.minCity, 2.4 * escapeKm(cities, start, b)) });
     });
   }
   if (pref === 'climb') {
@@ -438,17 +461,25 @@ export async function planRoutes(start, km, pref, need, tracks, onStep = () => {
   }
   if (!ownOk.length && !fresh.length) throw new Error('No se pudo calcular ninguna ruta. Comprueba la conexión o prueba otro punto de salida.');
   // Sesiones con series: solo se proponen rutas que cumplen el objetivo (mejor 2 buenas que 4 malas).
+  debug.fresh = fresh; debug.jobs = jobs.length;
+  // Los km pueden subir o bajar bastante si así se llega a un buen llano o puerto.
   if (pref !== 'any') {
-    const ok = r => r.fits && !r.bad && (pref !== 'flat' || r.up / r.km <= 12);
-    const own = ownOk.filter(ok), nw = fresh.filter(ok).sort((a, b) => b.score - a.score);
-    const res = [];
-    for (const r of [...own, ...nw]) if (!res.some(x => Math.abs(x.km - r.km) < 1 && Math.abs(x.up - r.up) < 15)) res.push(r);
+    const okKm = r => r.km >= km * 0.6 && r.km <= km * 1.6;
+    const sane = r => okKm(r) && r.ovl <= 0.5 && r.traffic / r.km <= 0.35 && (pref !== 'flat' || r.up / r.km <= 15);
+    const flatKm = r => r.flat?.km ?? 0;
+    const all = [...out, ...fresh];
+    const pick = list => { const res = [];
+      for (const r of list) if (!res.some(x => Math.abs(x.km - r.km) < 1 && Math.abs(x.up - r.up) < 15)) res.push(r);
+      return res; };
+    let res = pick([...out.filter(r => r.fits && sane(r)), ...fresh.filter(r => r.fits && sane(r)).sort((a, b) => b.score - a.score)]);
+    // Si nada cumple del todo: las 2 que más se acercan, avisando de lo que les falta.
+    if (!res.length) res = pick(all.filter(r => okKm(r) && (pref === 'flat' ? flatKm(r) >= 3 && r.up / r.km <= 15 : r.climbMin >= need.min * 0.5))
+      .sort((a, b) => pref === 'flat' ? flatKm(b) - flatKm(a) : b.climbMin - a.climbMin)).slice(0, 2).map(r => ({ ...r, partial: true }));
     if (!res.length) throw new Error(pref === 'flat'
       ? 'No he encontrado ninguna ruta con un tramo llano largo fuera de la ciudad a esta distancia. Prueba con más km o con otro punto de salida.'
       : 'No he encontrado ningún puerto que dure lo que piden las series a esta distancia. Prueba con más km o con otro punto de salida.');
     return res.slice(0, 4);
   }
-  debug.fresh = fresh; debug.jobs = jobs.length;
   const good = fresh.filter(r => !r.bad);
   const pool = (good.length ? good : fresh).sort((a, b) => (b.fits - a.fits) || b.score - a.score);
   // Tus salidas van primero, salvo que una ruta nueva sea claramente mejor.

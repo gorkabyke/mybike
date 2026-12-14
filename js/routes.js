@@ -209,8 +209,8 @@ export async function routesScreen(profile, session, back) {
       try { msg('Leyendo tus salidas de Strava…'); tracks = (await syncTracks()) ?? []; } catch {}
       routes = await planRoutes(start, km, pref, need, tracks, msg, tracks.length ? rideStream : null);
       sel = 0;
-      msg(pref === 'climb' && !routes.some(r => r.fits) ? 'No he encontrado un puerto que dure lo que piden las series a esta distancia: prueba con más km.'
-        : pref === 'flat' && !routes.some(r => r.fits) ? 'No he encontrado un llano largo a esta distancia: haz las series en el tramo marcado y enlázalas.' : '');
+      msg(pref === 'climb' && routes.some(r => r.partial) ? 'No hay un puerto tan largo como piden las series cerca: te enseño los que más se acercan. Termina cada serie en el llano de después.'
+        : pref === 'flat' && routes.some(r => r.partial) ? 'No hay un llano tan largo como piden las series cerca: te enseño las rutas con el llano más largo (en verde). Enlaza las series dando la vuelta al final del tramo.' : '');
       draw();
     } catch (err) { msg(err.message + ((await store.get('orsKey')) ? '' : ' Con una clave gratuita de OpenRouteService (⚙ Servicio de rutas) fallará mucho menos.')); }
   }
