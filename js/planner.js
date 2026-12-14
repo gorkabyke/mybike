@@ -386,7 +386,16 @@ async function flatTargetsL(start, km, L, cities) {
 
 // ---------- Planificador ----------
 // tracks: salidas de Strava ({ name, km, elev, poly }). onStep(texto) informa del progreso.
-export async function planRoutes(start, km, pref, need, tracks, onStep = () => {}, stream = null) {
+// Si la salida cae en un sitio sin calles para bici (vías del tren, un parque cerrado…), la calle buena más cercana.
+async function nearbyStart(start) {
+  for (const d of [0.15, 0.3, 0.6]) for (let b = 0; b < 360; b += 45) {
+    const p = dest(start, b, d);
+    try { await route([p, dest(p, b, 1), p]); return p; } catch (e) { if (!/island|no track/i.test(e.message)) return null; }
+  }
+  return null;
+}
+
+export async function planRoutes(start, km, pref, need, tracks, onStep = () => {}, stream = null, moved = false) {
   log.length = 0;
   const radius = Math.min(35, km * 0.45);
   const roads = myRoads(tracks, start, radius);
@@ -478,6 +487,11 @@ export async function planRoutes(start, km, pref, need, tracks, onStep = () => {
     onStep(`Calculando ruta ${fresh.length + 1}…`);
     try { const r = await job(); fresh.push(r); } catch (e) { log.push('job: ' + e.message); }
     if (fresh.filter(r => !r.bad && r.fits).length >= 3 || fresh.length >= budget) break;
+  }
+  if (!ownOk.length && !fresh.length && !moved && log.some(l => /island|no track/i.test(l))) {
+    onStep('El punto de salida no tiene calles para bici: busco la más cercana…');
+    const s2 = await nearbyStart(start);
+    if (s2) return planRoutes(s2, km, pref, need, tracks, onStep, stream, true);
   }
   if (!ownOk.length && !fresh.length) throw new Error('No se pudo calcular ninguna ruta. Comprueba la conexión o prueba otro punto de salida.');
   // Salir de la ciudad cuanto antes: solo valen las rutas que no pasan por ciudad mucho más que la que menos pasa
