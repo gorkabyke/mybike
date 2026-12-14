@@ -212,7 +212,7 @@ export async function routesScreen(profile, session, back) {
       msg(pref === 'climb' && routes.some(r => r.partial) ? 'No hay un puerto tan largo como piden las series cerca: te enseño los que más se acercan. Termina cada serie en el llano de después.'
         : pref === 'flat' && routes.some(r => r.partial) ? 'No hay un llano tan largo como piden las series cerca: te enseño las rutas con el llano más largo (en verde). Enlaza las series dando la vuelta al final del tramo.' : '');
       draw();
-    } catch (err) { msg(err.message + ((await store.get('orsKey')) ? '' : ' Con una clave gratuita de OpenRouteService (⚙ Servicio de rutas) fallará mucho menos.')); }
+    } catch (err) { msg(err.message + (/No se pudo calcular|saturado/.test(err.message) && !(await store.get('orsKey')) ? ' Con una clave gratuita de OpenRouteService (⚙ Servicio de rutas) fallará mucho menos.' : '')); }
   }
 
   async function showFavs() {

@@ -470,7 +470,7 @@ export async function planRoutes(start, km, pref, need, tracks, onStep = () => {
   debug.fresh = fresh; debug.jobs = jobs.length;
   // Los km pueden subir o bajar bastante si así se llega a un buen llano o puerto.
   if (pref !== 'any') {
-    const sane = r => okKm(r) && r.ovl <= 0.5 && r.traffic / r.km <= 0.35 && (r.own || cityOk(r)) && (pref !== 'flat' || r.up / r.km <= 15);
+    const sane = r => okKm(r) && r.ovl <= 0.5 && r.traffic / r.km <= 0.35 && (r.own || cityOk(r)) && (pref !== 'flat' || r.up / r.km <= 10);
     const flatKm = r => r.flat?.km ?? 0;
     const all = [...out, ...fresh];
     const pick = list => { const res = [];
@@ -478,7 +478,7 @@ export async function planRoutes(start, km, pref, need, tracks, onStep = () => {
       return res; };
     let res = pick([...out.filter(r => r.fits && sane(r)), ...fresh.filter(r => r.fits && sane(r)).sort((a, b) => b.score - a.score)]);
     // Si nada cumple del todo: las 2 que más se acercan, avisando de lo que les falta.
-    if (!res.length) res = pick(all.filter(r => okKm(r) && (r.own || cityOk(r)) && r.traffic / r.km <= 0.35 && (pref === 'flat' ? flatKm(r) >= 3 && r.up / r.km <= 15 : r.climbMin >= need.min * 0.5))
+    if (!res.length) res = pick(all.filter(r => okKm(r) && (r.own || cityOk(r)) && r.traffic / r.km <= 0.35 && (pref === 'flat' ? flatKm(r) >= 3 && r.up / r.km <= 10 : r.climbMin >= need.min * 0.5))
       .sort((a, b) => pref === 'flat' ? flatKm(b) - flatKm(a) : b.climbMin - a.climbMin)).slice(0, 2).map(r => ({ ...r, partial: true }));
     if (!res.length) throw new Error(pref === 'flat'
       ? 'No he encontrado ninguna ruta con un tramo llano largo fuera de la ciudad a esta distancia. Prueba con más km o con otro punto de salida.'
@@ -488,7 +488,9 @@ export async function planRoutes(start, km, pref, need, tracks, onStep = () => {
   // Rutas libres: nunca rutas rotas, demasiado cortas o largas, con tráfico, idas y vueltas o ciudad de sobra.
   const pool = fresh.filter(r => r.km >= km * 0.6 && r.km <= km * 1.5 && r.traffic / r.km <= 0.2 && r.ovl <= 0.35 && cityOk(r))
     .sort((a, b) => b.score - a.score);
-  if (!ownOk.length && !pool.length) throw new Error('No he encontrado ninguna ruta que salga rápido de la ciudad y sin tráfico con esos km. Prueba con otros km o con otro punto de salida.');
+  if (!ownOk.length && !pool.length) throw new Error(ctx.minCity > km * 0.5
+    ? `Desde aquí hacen falta unos ${Math.round(ctx.minCity)} km solo para salir de la ciudad y volver: con ${km} km no da. Prueba con más km o con otro punto de salida.`
+    : 'No he encontrado ninguna ruta que salga rápido de la ciudad y sin tráfico con esos km. Prueba con otros km o con otro punto de salida.');
   // Tus salidas van primero, salvo que una ruta nueva sea claramente mejor.
   const ownBest = ownOk.length ? Math.max(...ownOk.map(o => o.score)) : -Infinity;
   const better = pool.filter(r => r.score > ownBest + 2);
