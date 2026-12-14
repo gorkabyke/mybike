@@ -3,6 +3,7 @@
 import { hav, detectClimbs, detectFlats, speedAt, climbMinutes, reverse } from './climbs.js';
 import { WORKOUTS, buildSession } from './workouts.js';
 import { CITIES } from './cities.js';
+import { urbanArea } from './urban.js';
 
 const BROUTER = 'https://brouter.de/brouter';
 export const SPEED = 25;                                    // km/h medios estimados en llano
@@ -194,7 +195,7 @@ function exitPoints(roads, start, km) {
 
 // ---------- Candidatas ----------
 // Vuelta por puntos de paso. Cada punto se ajusta: a tus carreteras si las hay cerca; si no, a tierra firme.
-async function viaRoute(start, wps, roads, cities = []) {
+async function viaRoute(start, wps, roads, cities = { has: () => false }) {
   const fixed = [];
   for (const w0 of wps) {
     const w = w0.keep ? w0 : outOfCity(cities, start, w0); if (!w) continue;
@@ -229,10 +230,19 @@ function viaWps(start, P, km, cities, exits) {
   return st.pt ? [st.pt, ...core, st.pt] : core;
 }
 
-// Zona urbana aproximada: un círculo por núcleo (radio según habitantes; las grandes ciudades llevan además sus barrios).
-function citiesNear(start, radius) {
-  return CITIES.filter(([lon, lat]) => hav([lon, lat], start) < radius + 20)
+// Zona urbana aproximada: un círculo por núcleo (radio según habitantes). Solo de respaldo, sin conexión a los mapas.
+function circlesNear(start, radius) {
+  const cs = CITIES.filter(([lon, lat]) => hav([lon, lat], start) < radius + 20)
     .map(([lon, lat, k]) => ({ pos: [lon, lat], r: Math.max(0.5, 0.5 * Math.sqrt(k / 10)) }));
+  return p => cs.some(c => hav(c.pos, p) < c.r);
+}
+// Zona urbana real (densidad de calles de OpenStreetMap) hasta 20 km de la salida; más lejos, los círculos.
+export async function citiesNear(start, radius, onStep = () => {}) {
+  const circles = circlesNear(start, radius);
+  try {
+    const u = await urbanArea(start, Math.min(20, radius + 5), (i, n) => { if (n > 4 && i % 6 === 0) onStep(`Cargando el mapa urbano (${i} de ${n})…`); });
+    return { has: p => u.has(p) ?? circles(p), real: true };
+  } catch (e) { log.push('urbano: ' + e.message); return { has: circles, real: false }; }
 }
 // Puertos de montaña de OpenStreetMap (nodos de carretera con mountain_pass=yes).
 async function osmPasses(start, radius) {
@@ -242,7 +252,7 @@ async function osmPasses(start, radius) {
   if (!r.ok) throw new Error('overpass');
   return (await r.json()).elements.map(n => ({ pos: [+n.lon.toFixed(5), +n.lat.toFixed(5)], name: n.tags?.name ?? null, pass: true }));
 }
-const inCity = (cities, p) => cities.some(c => hav(c.pos, p) < c.r);
+const inCity = (cities, p) => cities.has(p);
 // Km hasta salir de la zona urbana yendo en una dirección.
 function escapeKm(cities, start, b) {
   for (let d = 0; d <= 25; d += 0.5) if (!inCity(cities, dest(start, b, d))) return d;
@@ -371,7 +381,7 @@ export async function planRoutes(start, km, pref, need, tracks, onStep = () => {
   log.length = 0;
   const radius = Math.min(35, km * 0.45);
   const roads = myRoads(tracks, start, radius);
-  const cities = citiesNear(start, radius);
+  const cities = await citiesNear(start, radius, onStep);
   const bearings0 = Array.from({ length: 12 }, (_, i) => i * 30);
   const esc = bearings0.map(b => escapeKm(cities, start, b));
   const ctx = { pref, need, km, roads, cities, minCity: 2.4 * Math.min(...esc) };
