@@ -8,6 +8,7 @@ import { availOf } from './profile.js';
 import { getActivities, statusOf, statusBadge, logActivity } from './progress.js';
 import { exportSession } from './export.js';
 import { routesScreen } from './routes.js';
+import { runAdapt, adaptCards, checkinCard, getWellness, saveWellness, undoChange, markSeen, answerProposal, historyList, feelingChange, applyChange, sessionNote, forecast } from './adapt.js';
 
 const W = id => WORKOUTS[id];
 const kindDot = id => `<i class="dot" style="background:${KINDS[W(id).kind].color}"></i>`;
@@ -28,7 +29,7 @@ function sessionCard(s, p, big = false, acts = []) {
   const m = metrics(buildSession(s.id, s.min));
   return `<button class="card session${big ? ' big' : ''}" data-session="${s.date}">
     <span class="muted small">${fmtDate(s.date, { weekday: 'long', day: 'numeric', month: 'short' })}${s.indoor ? ' · rodillo' : ''}</span>
-    <b>${kindDot(s.id)}${W(s.id).name}</b>${statusBadge(statusOf(s, acts))}
+    <b>${kindDot(s.id)}${W(s.id).name}</b>${statusBadge(statusOf(s, acts))}${s.adapted ? '<span class="st adj">↻ Ajustada</span>' : ''}
     <span class="muted">${hm(m.min)} · TSS ${m.tss} · IF ${m.IF.toFixed(2)}</span>
     ${big ? chart(buildSession(s.id, s.min)) : ''}
   </button>`;
@@ -47,10 +48,12 @@ function chart(blocks) {
   return `<svg class="chart" viewBox="0 0 300 82" preserveAspectRatio="none">${bars}<line x1="0" x2="300" y1="${ftpY}" y2="${ftpY}" class="ftpline"/></svg>`;
 }
 
-export async function today(profile) {
-  const plan = await ensurePlan(profile);
+export async function today(profile, ckOpen = false) {
+  await ensurePlan(profile);
+  const plan = await runAdapt(profile);
   const acts = await getActivities();
   const t = todayISO();
+  const well = await getWellness();
   const ss = allSessions(plan);
   const todays = ss.filter(s => s.date === t);
   const next = ss.find(s => s.date > t);
@@ -62,10 +65,27 @@ export async function today(profile) {
       <p class="kicker">Hoy</p>
       <h1>${fmtDate(t, { weekday: 'long', day: 'numeric', month: 'long' })}</h1>
       ${head}
+      ${adaptCards(plan, profile)}
       ${todays.length ? todays.map(s => sessionCard(s, profile, true, acts)).join('') : '<div class="card"><b>Día de descanso</b><p class="muted">Descansar también es entrenar: aquí se asimila el trabajo.</p></div>'}
+      ${checkinCard(well[t], ckOpen)}
       <div class="actions"><button class="btn ghost" data-route>Crear ruta</button><button class="btn ghost" data-log>Registrar entreno</button></div>
       ${next ? `<h2 class="sec">Próxima sesión</h2>${sessionCard(next, profile, false, acts)}` : ''}
-    </section>`, e => {
+    </section>`, async e => {
+    const ck = e.target.closest('[data-ck]');
+    if (ck) { ck.parentElement.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === ck)); return; }
+    if (e.target.closest('[data-checkin-open]')) return today(profile, true);
+    if (e.target.closest('[data-checkin-save]')) {
+      const hr = +document.querySelector('[name=ckhr]').value || null;
+      const pick = k => document.querySelector(`[data-ck="${k}"].on`)?.dataset.v ?? null;
+      await saveWellness(t, { hr, sleep: pick('sleep'), legs: pick('legs') });
+      return today(profile);
+    }
+    const un = e.target.closest('[data-undo]');
+    if (un) return today(await undoChange(profile, un.dataset.undo));
+    const sn = e.target.closest('[data-seen]');
+    if (sn) { await markSeen(sn.dataset.seen); return today(profile); }
+    const pr = e.target.closest('[data-prop]');
+    if (pr) return today(await answerProposal(profile, pr.dataset.prop, pr.dataset.opt));
     if (e.target.closest('[data-log]')) return logActivity(profile, t, () => today(profile));
     if (e.target.closest('[data-route]')) return routesScreen(profile, todays.find(s => !s.indoor) ?? null, () => today(profile));
     openSession(e, profile, () => today(profile));
@@ -81,6 +101,9 @@ async function moveSession(from, to) {
   const wk = plan.weeks.find(w => w.sessions.some(x => x.date === from));
   const a = wk.sessions.find(x => x.date === from), b = wk.sessions.find(x => x.date === to);
   a.date = to; if (b) b.date = from;
+  // Se guarda como ajuste para que sobreviva si la semana se vuelve a generar.
+  plan.adapt ??= {}; plan.adapt.mods ??= [];
+  plan.adapt.mods.push({ kind: 'swap', week: wk.start, from, to, id: a.id, key: `swap:${Date.now()}` });
   wk.sessions.sort((x, y) => x.date.localeCompare(y.date));
   await store.set('plan', plan);
   const hard = wk.sessions.filter(x => isHard(x.id)).map(x => x.date);
@@ -107,14 +130,16 @@ export async function planView(profile, weekIdx) {
     return { i, tss, phase: x.phase };
   });
   const maxT = Math.max(...bars.map(b => b.tss));
+  const fc = plan.goal === 'event' ? forecast(plan, acts) : null;
   show(`<section>
       <p class="kicker">Plan</p>
       <h1>${plan.goal === 'event' ? 'Hacia tu evento' : 'Tu plan'}</h1>
+      ${fc?.event ? `<p class="muted small">Previsión para el ${fmtDate(fc.date, { day: 'numeric', month: 'long' })}: forma ${fc.ctl} · frescura ${fc.tsb > 0 ? '+' : ''}${fc.tsb} (${fc.label.split(':')[0].toLowerCase()}).</p>` : ''}
       <div class="seg"><button class="on">Semana</button><button data-month>Mes</button></div>
       <div class="loadbars">${bars.map(b => `<button data-week="${b.i}" class="${b.i === weekIdx ? 'on' : ''} ph-${b.phase}" style="height:${Math.max(8, b.tss / maxT * 56)}px" aria-label="Semana ${b.i + 1}"></button>`).join('')}</div>
       <div class="weeknav">
         <button class="btn ghost" data-week="${weekIdx - 1}" ${weekIdx === 0 ? 'disabled' : ''}>‹</button>
-        <div><b>Semana ${w.n} · ${PHASES[w.phase]}${w.recovery ? ' (descarga)' : ''}${w.adjusted ? ' · ajustada' : ''}</b>
+        <div><b>Semana ${w.n} · ${PHASES[w.phase]}${w.recovery ? ' (descarga)' : ''}${w.adjusted ? ' · ajustada' : ''}${w.softened ? ' · suavizada' : ''}</b>
           <span class="muted small">${fmtDate(w.start, { day: 'numeric', month: 'short' })} · ${hm(totals.min)} · TSS ${totals.tss}</span></div>
         <button class="btn ghost" data-week="${weekIdx + 1}" ${weekIdx === plan.weeks.length - 1 ? 'disabled' : ''}>›</button>
       </div>
@@ -150,6 +175,7 @@ export async function sessionDetail(date, profile, back) {
       <p class="kicker">${KINDS[w.kind].name}</p>
       <h1>${w.name}</h1>
       <p class="muted">${fmtDate(s.date, { weekday: 'long', day: 'numeric', month: 'long' })}${s.indoor ? ' · rodillo' : ''} ${statusBadge(statusOf(s, await getActivities()))}</p>
+      ${sessionNote(plan, s) ? `<div class="card hint"><b>${sessionNote(plan, s).title}.</b> ${sessionNote(plan, s).text}</div>` : ''}
       <div class="grid three">
         <div class="card stat"><span>Duración</span><b>${hm(m.min)}</b></div>
         <div class="card stat"><span>TSS</span><b>${m.tss}</b></div>
@@ -221,7 +247,7 @@ export async function monthView(profile, ym) {
 
 // ---------- Ajustar: chat y editor manual de la semana ----------
 const DAY_NAMES_L = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
-const SUGGEST = ['Esta semana no puedo salir', 'Dentro de 2 semanas no puedo salir', 'Esta semana solo puedo el martes 2 horas', 'La semana que viene puedo 3 días de 1 hora', 'El viernes puedo 60 minutos también', 'Deshacer los cambios de esta semana'];
+const SUGGEST = ['Estoy cansado', 'Esta semana no puedo salir', 'Dentro de 2 semanas no puedo salir', 'Esta semana solo puedo el martes 2 horas', 'La semana que viene puedo 3 días de 1 hora', 'El viernes puedo 60 minutos también', 'Deshacer los cambios de esta semana'];
 const escH = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
 
 function targetWeek(plan, offset) {
@@ -264,15 +290,24 @@ export async function coach(profile) {
       <div class="chips sugg">${SUGGEST.map(q => `<button class="chip" data-q="${q}">${q}</button>`).join('')}</div>
       <form class="composer"><input name="q" placeholder="Escribe cómo es tu semana…" autocomplete="off"><button class="btn">Enviar</button></form>
       <button class="btn ghost wide" data-manual>Ajustar una semana a mano</button>
+      <button class="btn ghost wide" data-history>Cambios del plan y por qué</button>
     </section>`, async e => {
     const q = e.target.closest('[data-q]');
     if (q) return send(q.dataset.q);
     if (e.target.closest('[data-manual]')) return manualWeek(profile, 0);
+    if (e.target.closest('[data-history]')) return changesScreen(profile);
   }, 'coach');
   const msgs = document.querySelector('.msgs'); msgs.lastElementChild?.scrollIntoView({ block: 'end' });
   document.querySelector('.composer').onsubmit = e => { e.preventDefault(); const v = e.target.q.value.trim(); if (v) send(v); };
 
   async function send(text) {
+    const feel = feelingChange(text, await ensurePlan(profile));
+    if (feel) {
+      await applyChange(profile, feel);
+      log.push({ from: 'me', html: escH(text) }, { from: 'bot', html: `${feel.text}<br><span class="muted">Puedes deshacerlo en "Cambios del plan".</span>` });
+      await store.set('chat', log.slice(-40));
+      return coach(profile);
+    }
     const r = parse(text, availOf(profile.answers), DAY_KEYS.indexOf(profile.answers.longDay));
     const reply = !r ? 'No te he entendido del todo. Prueba con días y horas, por ejemplo <i>"martes y jueves 1 h y el sábado 3 h"</i>, o ajusta la semana a mano con el botón de abajo.'
       : await applyWeek(profile, r.week, r.reset ? null : r.avail);
@@ -313,5 +348,20 @@ async function manualWeek(profile, offset) {
     log.push({ from: 'me', html: reset ? 'Vuelve a mi disponibilidad habitual' : `Ajuste manual (${count === 1 ? '1 semana' : `${count} semanas`})` }, { from: 'bot', html: reply });
     await store.set('chat', log.slice(-40));
     coach(profile);
+  });
+}
+
+// Historial de cambios automáticos con su explicación y opción de deshacer.
+async function changesScreen(profile) {
+  const plan = await ensurePlan(profile);
+  show(`<section>
+      <button class="back" data-back>‹ Ajustar</button>
+      <h1>Cambios del plan</h1>
+      <p class="sub">MyBike revisa tus entrenos, tus sensaciones y tu frescura cada vez que abres la app. Lo que te protege se aplica solo; lo que sube la carga te lo propone.</p>
+      ${historyList(plan)}
+    </section>`, async e => {
+    if (e.target.closest('[data-back]')) return coach(profile);
+    const un = e.target.closest('[data-undo]');
+    if (un) { const p = await undoChange(profile, un.dataset.undo); return changesScreen(p); }
   });
 }

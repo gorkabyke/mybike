@@ -2,6 +2,7 @@
 // cada semana calcula la carga objetivo, coloca primero la salida larga y las sesiones
 // clave donde caben y solo rellena otros días si hace falta.
 import { availOf } from './profile.js';
+import { WORKOUTS } from './workouts.js';
 
 export const DAY_KEYS = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];      // índice 0 = lunes
 export const PHASES = { base: 'Base', build: 'Construcción', peak: 'Pico', consol: 'Consolidación', taper: 'Puesta a punto' };
@@ -61,7 +62,9 @@ export function generatePlan(profile, today = new Date(), prev = null) {
   const keep = prev && prev.sig === st0.sig;
   const st = keep ? { start: prev.start, n: prev.weeks.length, phases: prev.weeks.map(w => w.phase), sig: prev.sig } : st0;
   const overrides = keep ? prev.overrides ?? {} : {};
+  const mods = keep ? prev.adapt?.mods ?? [] : [];
   const fromWeek = keep ? weekStartOf(today) : st.start;
+  const todayK = iso(new Date(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())));
   const base = availOf(a);
   const isEvent = a.goal === 'event' && a.eventDate;
   const testId = (a.trainerDays ?? []).length ? 'ramp' : 'test20';
@@ -78,8 +81,17 @@ export function generatePlan(profile, today = new Date(), prev = null) {
     const recovery = (w + 1) % 4 === 0 && ['base', 'build', 'consol'].includes(phase);
     let factor = recovery ? 0.6 : phase === 'taper' ? 0.55 : phase === 'peak' ? 0.95 : [0.85, 0.93, 1][cycle % 3];
     if (a.goal === 'comeback' && w < 2) factor *= 0.7;
-    const avail = overrides[ws] ?? base;
-    const capacity = avail.reduce((s, m) => s + m, 0);
+    // Adaptación (fase 5): subidas de carga aceptadas y semanas suavizadas por fatiga.
+    for (const m of mods) if (m.kind === 'scale' && m.from <= ws && phase !== 'taper') factor *= m.f;
+    const soft = mods.find(m => m.kind === 'soften' && m.week === ws);
+    if (soft) factor *= soft.f;
+    let avail = overrides[ws] ?? base;
+    // Semana en curso ya generada: los días pasados se conservan tal cual.
+    const live = keep && prev.weeks[w] && ws <= todayK && todayK < iso(addDays(new Date(ws + 'T00:00:00Z'), 7));
+    const kept = live ? prev.weeks[w].sessions.filter(s => s.date < todayK) : [];
+    const pastIdx = live ? dayIdx(new Date(todayK + 'T00:00:00Z')) : 0;
+    if (live) avail = avail.map((m, i) => i < pastIdx ? 0 : m);
+    const capacity = avail.reduce((s, m) => s + m, 0) + kept.reduce((t, s) => t + s.min, 0);
     const ideal = r5(Math.min(capacity0, vol0 * (1 + 0.03 * w)) * factor);     // carga sin ajustes
 
     // Equilibrio: parte de lo perdido antes (máx. +15 %), nunca en descarga ni puesta a punto.
@@ -91,26 +103,64 @@ export function generatePlan(profile, today = new Date(), prev = null) {
     let keys = recovery ? [] : keysFor(phase, a.goal, a, w).slice(0, capacity >= 240 ? 2 : 1);
     const needsTest = profile.level === 3 && ((w === 0 && profile.ftpEstimated) || (recovery && st.phases[w + 1] && st.phases[w + 1] !== phase));
     if (needsTest) keys = [testId, ...keys].slice(0, Math.max(1, keys.length));
+    if (soft) keys = keys.slice(0, soft.maxKeys);
+    keys = keys.filter(k => !kept.some(s => s.id === k));
+    const keptMin = kept.reduce((t, s) => t + s.min, 0);
+    const longId = kept.some(s => s.id.startsWith('long')) ? null : recovery ? 'z2' : LONG[phase];
 
-    const sessions = allocate(avail, target, keys, recovery ? 'z2' : LONG[phase], a)
-      .map(s => ({ ...s, date: iso(addDays(startD, w * 7 + s.day)), indoor: (a.trainerDays ?? []).includes(DAY_KEYS[s.day]) }));
+    const sessions = [...kept.map(s => ({ ...s, day: dayIdx(new Date(s.date + 'T00:00:00Z')) })),
+      ...allocate(avail, Math.max(0, target - keptMin), keys, longId, a, kept.map(s => dayIdx(new Date(s.date + 'T00:00:00Z'))),
+        kept.filter(s => isHardId(s.id)).map(s => dayIdx(new Date(s.date + 'T00:00:00Z'))), target)
+        .map(s => ({ ...s, date: iso(addDays(startD, w * 7 + s.day)), indoor: (a.trainerDays ?? []).includes(DAY_KEYS[s.day]) }))];
 
     const planned = sessions.reduce((t, s) => t + s.min, 0);
     if (overrides[ws]) debt += Math.max(0, ideal - planned);
 
-    if (isEvent && w === st.n - 1) eventWeek(sessions, a);
+    if (isEvent && w === st.n - 1 && !kept.some(s => s.id === 'event')) eventWeek(sessions, a);
     sessions.forEach(s => delete s.day);
-    return { n: w + 1, phase, recovery, start: ws, adjusted: !!overrides[ws], target: r5(target), sessions };
+    sessions.sort((x, y) => x.date.localeCompare(y.date));
+    applyMods(sessions, mods.filter(m => m.week === ws), a, avail, ws);
+    return { n: w + 1, phase, recovery, start: ws, adjusted: !!overrides[ws], softened: !!soft, target: r5(target), sessions };
   });
 
   return { createdAt: prev?.createdAt ?? new Date().toISOString(), updatedAt: new Date().toISOString(),
-    goal: a.goal, sig: st.sig, start: st.start, overrides, weeks };
+    goal: a.goal, sig: st.sig, start: st.start, overrides, weeks,
+    adapt: { ...(prev?.adapt ?? {}), mods, proposals: keep ? prev.adapt?.proposals ?? [] : [] } };
+}
+
+export const HARD_KINDS = ['tempo', 'thr', 'hi', 'test'];
+export const isHardId = id => HARD_KINDS.includes(WORKOUTS[id]?.kind) || id.startsWith('long');
+export { KEY_MIN };
+
+// Cambios puntuales de la adaptación sobre una semana ya repartida.
+// recovery: sesiones duras de esos días → recuperación · move: sesión fallada recolocada · test: test de FTP.
+function applyMods(sessions, mods, a) {
+  for (const m of mods) {
+    if (m.kind === 'recovery' && m.drop) {
+      for (let i = sessions.length - 1; i >= 0; i--) if (m.dates.includes(sessions[i].date) && sessions[i].id !== 'event') sessions.splice(i, 1);
+    } else if (m.kind === 'recovery') {
+      for (const s of sessions) if (m.dates.includes(s.date) && s.id !== 'event' && isHardId(s.id)) {
+        Object.assign(s, { id: 'rec', min: Math.min(s.min, 60), adapted: m.key });
+      }
+    }
+    if (m.kind === 'swap') {      // movimiento manual: la sesión m.id pasa de m.from a m.to (se intercambia si hay otra)
+      const x = sessions.find(s => s.date === m.from && s.id === m.id);
+      if (x) { const y = sessions.find(s => s.date === m.to); x.date = m.to; if (y) y.date = m.from; sessions.sort((p, q) => p.date.localeCompare(q.date)); }
+    }
+    if (m.kind === 'move' || m.kind === 'test') {
+      const at = m.kind === 'move' ? m.to : m.date;
+      const i = sessions.findIndex(s => s.date === at);
+      const ses = { date: at, id: m.id, min: m.min, indoor: (a.trainerDays ?? []).includes(DAY_KEYS[dayIdx(new Date(at + 'T00:00:00Z'))]), adapted: m.key, ...(m.from ? { from: m.from } : {}) };
+      if (i < 0) { sessions.push(ses); sessions.sort((x, y) => x.date.localeCompare(y.date)); }
+      else if (sessions[i].id === m.id || (!isHardId(sessions[i].id) && sessions[i].id !== 'event')) sessions[i] = ses;
+    }
+  }
 }
 
 // Reparte una semana: salida larga → sesiones clave → relleno, respetando minutos y separando días duros.
-function allocate(avail, target, keys, longId, a) {
-  const days = avail.map((m, i) => m >= 30 ? i : -1).filter(i => i >= 0);
-  const plan = [], hard = [];
+function allocate(avail, target, keys, longId, a, taken = [], takenHard = [], longBase = target) {
+  const days = avail.map((m, i) => m >= 30 && !taken.includes(i) ? i : -1).filter(i => i >= 0);
+  const plan = [], hard = [...takenHard];
   let left = target;
   const free = () => days.filter(i => !plan.some(s => s.day === i));
   const sep = i => hard.length ? Math.min(...hard.map(h => dist(i, h))) : 7;
@@ -118,8 +168,8 @@ function allocate(avail, target, keys, longId, a) {
   // 1. Salida larga: en su día si caben ≥ 90 min; si no, en el día con más tiempo.
   const longPref = DAY_KEYS.indexOf(a.longDay);
   const longDay = avail[longPref] >= 90 ? longPref : days.filter(i => avail[i] >= 90).sort((x, y) => avail[y] - avail[x])[0];
-  if (longDay != null && left >= 75) {
-    const min = r5(Math.min(avail[longDay], Math.max(90, left * 0.4)));
+  if (longId && longDay != null && left >= 75) {
+    const min = r5(Math.min(avail[longDay], left, Math.max(90, longBase * 0.4)));
     const id = longId !== 'long' && longId !== 'z2' && min < 100 ? 'long' : longId;
     plan.push({ day: longDay, id, min }); left -= min;
     if (id !== 'z2') hard.push(longDay);

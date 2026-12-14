@@ -11,3 +11,4 @@ Fase 3b: conexión con Strava (claves solo en el dispositivo) y sincronización 
 Fase 4a: mapa (MapLibre + OpenFreeMap), rutas circulares por sesión con BRouter, perfil y GPX.
 Fase 4b: detección de puertos, rutas alrededor de un puerto o de un llano según la sesión y rutas favoritas.
 Rutas 4b+: planificador nuevo (evita ciudades y tráfico, usa tus salidas de Strava, OpenRouteService opcional con BRouter de respaldo).
+Fase 5: adaptación del plan (sesión fallada recolocada, recuperación por frescura baja o fatiga, chequeo diario, subida de carga y nuevo FTP propuestos, previsión de forma para el evento, historial con deshacer).

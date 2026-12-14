@@ -1,8 +1,8 @@
 // Service worker: guarda la app para que abra sin conexión.
-const VERSION = 'mybike-v14';
+const VERSION = 'mybike-v15';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
-  'js/app.js', 'js/store.js', 'js/onboarding.js', 'js/profile.js', 'js/backup.js', 'js/ui.js', 'js/workouts.js', 'js/plan.js', 'js/planui.js', 'js/export.js', 'js/chat.js', 'js/analysis.js', 'js/progress.js', 'js/strava.js', 'js/routes.js', 'js/climbs.js', 'js/planner.js', 'js/cities.js', 'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css',
+  'js/app.js', 'js/store.js', 'js/onboarding.js', 'js/profile.js', 'js/backup.js', 'js/ui.js', 'js/workouts.js', 'js/plan.js', 'js/planui.js', 'js/export.js', 'js/chat.js', 'js/analysis.js', 'js/progress.js', 'js/strava.js', 'js/routes.js', 'js/climbs.js', 'js/planner.js', 'js/cities.js', 'js/adapt.js', 'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'
 ];
 

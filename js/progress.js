@@ -3,7 +3,7 @@ import * as store from './store.js';
 import { show, fmtDate, todayISO, hm } from './ui.js';
 import { parseFIT, parseGPX, analyse, rpeTSS, loadSeries, POWER_BESTS } from './analysis.js';
 import { WORKOUTS, buildSession, metrics } from './workouts.js';
-import { buildProfile } from './profile.js';
+import { forecast, forecastChart } from './adapt.js';
 
 export const getActivities = async () => (await store.get('activities')) ?? [];
 const saveActivities = list => store.set('activities', list.sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id)));
@@ -42,18 +42,28 @@ export async function progress(profile) {
   for (const a of acts) for (const [d, w] of Object.entries(a.bests ?? {})) {
     best[d] = Math.max(best[d] ?? 0, w); if (a.date >= since) recentBest[d] = Math.max(recentBest[d] ?? 0, w);
   }
-  const ftpNew = best[1200] ? Math.round(best[1200] * 0.95) : null;
-  const ftpHint = ftpNew && profile.ftp && ftpNew > profile.ftp + 3
-    ? `<div class="card hint">Tu mejor esfuerzo de 20 min (${best[1200]} W) indica un FTP de unos <b>${ftpNew} W</b> (ahora tienes ${profile.ftp} W). <button class="btn small-btn" data-ftp="${ftpNew}">Actualizar FTP</button></div>` : '';
+  const plan = await store.get('plan');
+  const fc = plan ? forecast(plan, acts) : null;
+  const fcCard = fc ? `<div class="card"><h2>${fc.event ? 'Previsión para el evento' : 'Previsión al final del plan'}</h2>
+      <p class="muted small">${fmtDate(fc.date, { weekday: 'long', day: 'numeric', month: 'long' })}, si sigues el plan</p>
+      <div class="grid three">
+        <div class="card stat"><span>Forma</span><b>${fc.ctl}</b><span class="small">hoy ${fc.ctlNow}</span></div>
+        <div class="card stat"><span>Fatiga</span><b>${fc.atl}</b></div>
+        <div class="card stat"><span>Frescura</span><b>${fc.tsb > 0 ? '+' : ''}${fc.tsb}</b></div>
+      </div>
+      <p><b>${fc.label}.</b> ${fc.advice}</p>
+      ${forecastChart(fc)}
+      <div class="legend"><span><i class="dot" style="background:#5aa0ff"></i>Forma prevista</span><span><i class="dot" style="background:#f2c14e"></i>Frescura prevista</span></div>
+      ${fc.few ? '<p class="muted small">Con pocos entrenos registrados la previsión es orientativa: se afina con cada salida.</p>' : ''}</div>` : '';
   show(`<section>
       <p class="kicker">Progreso</p>
       <h1>Tu forma</h1>
-      ${ftpHint}
       <div class="grid three">
         <div class="card stat"><span>Forma</span><b>${Math.round(now.ctl)}</b></div>
         <div class="card stat"><span>Fatiga</span><b>${Math.round(now.atl)}</b></div>
         <div class="card stat"><span>Frescura</span><b>${Math.round(now.tsb)}</b><span class="small">${tsbLabel(now.tsb)}</span></div>
       </div>
+      ${fcCard}
       <div class="card"><h2>Últimos 90 días</h2>${acts.length ? loadChart(series) : '<p class="muted">Registra tu primer entreno para ver la evolución.</p>'}</div>
       ${Object.keys(best).length ? `<div class="card"><h2>Curva de potencia</h2><table class="zones"><tbody>
         <tr><td class="muted small"></td><td class="num muted small">Últimas 6 semanas</td><td class="num muted small">Mejor</td></tr>
@@ -67,12 +77,6 @@ export async function progress(profile) {
         : '<p class="muted">Aún no hay actividades.</p>'}
     </section>`, async e => {
     if (e.target.closest('[data-log]')) return logActivity(profile, todayISO(), () => progress(profile));
-    const f = e.target.closest('[data-ftp]');
-    if (f) {
-      const np = buildProfile({ ...profile.answers, ftp: +f.dataset.ftp }, profile);
-      await store.set('profile', np);
-      return progress(np);
-    }
     const a = e.target.closest('[data-act]');
     if (a) activityDetail(a.dataset.act, profile, () => progress(profile));
   }, 'progress');
