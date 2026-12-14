@@ -8,6 +8,7 @@ import { availOf } from './profile.js';
 import { getActivities, statusOf, statusBadge, logActivity } from './progress.js';
 import { exportSession } from './export.js';
 import { routesScreen } from './routes.js';
+import { getKey, setKey, ask, toHtml, weeklySummary } from './coachai.js';
 import { runAdapt, adaptCards, checkinCard, getWellness, saveWellness, undoChange, markSeen, answerProposal, historyList, feelingChange, applyChange, sessionNote, forecast } from './adapt.js';
 
 const W = id => WORKOUTS[id];
@@ -54,6 +55,12 @@ export async function today(profile, ckOpen = false) {
   const acts = await getActivities();
   const t = todayISO();
   const well = await getWellness();
+  const weekly = await store.get('weekly'), lastWs = addDaysISO(weekStartOf(new Date()), -7);
+  // El lunes (o el primer día que abras la app de la semana) se prepara el resumen de la semana pasada.
+  if (weekly?.week !== lastWs && plan.weeks.some(w => w.start === lastWs) && !today.busy) {
+    today.busy = true;
+    weeklySummary(profile).then(w => { today.busy = false; if (w && document.querySelector('.tabbar [data-tab=today].on')) today(profile); }).catch(() => { today.busy = false; });
+  }
   const ss = allSessions(plan);
   const todays = ss.filter(s => s.date === t);
   const next = ss.find(s => s.date > t);
@@ -65,6 +72,8 @@ export async function today(profile, ckOpen = false) {
       <p class="kicker">Hoy</p>
       <h1>${fmtDate(t, { weekday: 'long', day: 'numeric', month: 'long' })}</h1>
       ${head}
+      ${weekly && weekly.week === lastWs && !weekly.seen ? `<div class="card adapt"><p class="kicker">Resumen de la semana pasada</p>${toHtml(weekly.text)}
+        <div class="actions"><button class="btn small-btn" data-wseen>Entendido</button></div></div>` : ''}
       ${adaptCards(plan, profile)}
       ${todays.length ? todays.map(s => sessionCard(s, profile, true, acts)).join('') : '<div class="card"><b>Día de descanso</b><p class="muted">Descansar también es entrenar: aquí se asimila el trabajo.</p></div>'}
       ${checkinCard(well[t], ckOpen)}
@@ -82,6 +91,7 @@ export async function today(profile, ckOpen = false) {
     }
     const un = e.target.closest('[data-undo]');
     if (un) return today(await undoChange(profile, un.dataset.undo));
+    if (e.target.closest('[data-wseen]')) { await store.set('weekly', { ...weekly, seen: true }); return today(profile); }
     const sn = e.target.closest('[data-seen]');
     if (sn) { await markSeen(sn.dataset.seen); return today(profile); }
     const pr = e.target.closest('[data-prop]');
@@ -282,39 +292,86 @@ async function applyWeek(profile, offset, avail, count = 1) {
 }
 
 export async function coach(profile) {
-  const log = (await store.get('chat')) ?? [{ from: 'bot', html: 'Dime cómo es tu semana y la rehago. Por ejemplo: <i>"esta semana solo puedo el martes 2 horas"</i>, <i>"la semana que viene 3 días de 1 hora"</i> o <i>"esta semana no puedo salir"</i>.' }];
+  const key = await getKey();
+  const log = (await store.get('chat')) ?? [{ from: 'bot', html: key
+    ? 'Soy tu entrenador. Pregúntame lo que quieras sobre tu plan o tu forma, o dime cómo es tu semana: <i>"me voy de viaje del 10 al 15"</i>, <i>"¿por qué hoy toca esto?"</i>, <i>"estoy cansado, ¿qué hago?"</i>.'
+    : 'Dime cómo es tu semana y la rehago. Por ejemplo: <i>"esta semana solo puedo el martes 2 horas"</i>, <i>"la semana que viene 3 días de 1 hora"</i> o <i>"esta semana no puedo salir"</i>.' }];
+  const sugg = key ? ['¿Por qué hoy toca esto?', '¿Cómo voy para el evento?', 'Estoy cansado, ¿qué hago?', 'Me voy de viaje del lunes al miércoles', 'Esta semana solo puedo 3 días']
+    : SUGGEST;
   show(`<section class="chat">
       <p class="kicker">Ajustar</p>
       <h1>Tu entrenador</h1>
+      ${key ? '' : `<div class="card hint"><h2>Activa el entrenador con IA</h2>
+        <p>Crea una clave gratis en <b>aistudio.google.com/apikey</b> (con tu cuenta de Google) y pégala aquí. Se guarda solo en este iPhone.</p>
+        <div class="composer"><input name="aikey" placeholder="Clave de Gemini" autocomplete="off"><button class="btn" type="button" data-aikey>Guardar</button></div></div>`}
       <div class="msgs">${log.map(m => `<div class="bubble ${m.from}">${m.html}</div>`).join('')}</div>
-      <div class="chips sugg">${SUGGEST.map(q => `<button class="chip" data-q="${q}">${q}</button>`).join('')}</div>
-      <form class="composer"><input name="q" placeholder="Escribe cómo es tu semana…" autocomplete="off"><button class="btn">Enviar</button></form>
+      <div class="chips sugg">${sugg.map(q => `<button class="chip" data-q="${q}">${q}</button>`).join('')}</div>
+      <form class="composer"><input name="q" placeholder="${key ? 'Pregunta a tu entrenador…' : 'Escribe cómo es tu semana…'}" autocomplete="off"><button class="btn">Enviar</button></form>
+      <button class="btn ghost wide" data-weekly>Resumen de la semana</button>
       <button class="btn ghost wide" data-manual>Ajustar una semana a mano</button>
       <button class="btn ghost wide" data-history>Cambios del plan y por qué</button>
+      ${key ? '<button class="btn ghost wide" data-aioff>Quitar la clave de la IA</button>' : ''}
+      ${log.length > 1 ? '<button class="btn ghost wide" data-clear>Borrar la conversación</button>' : ''}
     </section>`, async e => {
     const q = e.target.closest('[data-q]');
     if (q) return send(q.dataset.q);
     if (e.target.closest('[data-manual]')) return manualWeek(profile, 0);
     if (e.target.closest('[data-history]')) return changesScreen(profile);
+    if (e.target.closest('[data-weekly]')) return weeklyScreen(profile);
+    if (e.target.closest('[data-aikey]')) { const v = document.querySelector('[name=aikey]').value.trim(); if (v) { await setKey(v); await store.del('chat'); } return coach(profile); }
+    if (e.target.closest('[data-aioff]') && confirm('¿Quitar la clave? El chat volverá a ser el sencillo, sin IA.')) { await setKey(''); await store.del('chat'); return coach(profile); }
+    if (e.target.closest('[data-clear]') && confirm('¿Borrar la conversación? Los cambios del plan se quedan.')) { await store.del('chat'); return coach(profile); }
   }, 'coach');
   const msgs = document.querySelector('.msgs'); msgs.lastElementChild?.scrollIntoView({ block: 'end' });
-  document.querySelector('.composer').onsubmit = e => { e.preventDefault(); const v = e.target.q.value.trim(); if (v) send(v); };
+  document.querySelector('form.composer').onsubmit = e => { e.preventDefault(); const v = e.target.q.value.trim(); if (v) send(v); };
 
   async function send(text) {
-    const feel = feelingChange(text, await ensurePlan(profile));
-    if (feel) {
-      await applyChange(profile, feel);
-      log.push({ from: 'me', html: escH(text) }, { from: 'bot', html: `${feel.text}<br><span class="muted">Puedes deshacerlo en "Cambios del plan".</span>` });
-      await store.set('chat', log.slice(-40));
-      return coach(profile);
+    log.push({ from: 'me', html: escH(text), text });
+    if (key) {
+      msgs.insertAdjacentHTML('beforeend', `<div class="bubble me">${escH(text)}</div><div class="bubble bot muted">Pensando…</div>`);
+      msgs.lastElementChild.scrollIntoView({ block: 'end' });
+      try {
+        const hist = log.filter(m => m.text != null).map(m => ({ from: m.from, text: m.text }));
+        const r = await ask(profile, hist);
+        log.push({ from: 'bot', text: r.text, html: toHtml(r.text) + (r.changed ? `<br><span class="muted small">✓ Plan cambiado: ${escH(r.changed.text)} Puedes deshacerlo en "Cambios del plan".</span>` : '') });
+        await store.set('chat', log.slice(-40));
+        return coach(profile);
+      } catch (err) {
+        if (/clave/.test(err.message)) { log.push({ from: 'bot', html: escH(err.message) + ' Revísala con el botón "Quitar la clave de la IA" y vuelve a pegarla.' }); await store.set('chat', log.slice(-40)); return coach(profile); }
+        log.at(-1).note = escH(err.message);   // sin IA: se intenta con el chat sencillo
+      }
     }
-    const r = parse(text, availOf(profile.answers), DAY_KEYS.indexOf(profile.answers.longDay));
-    const reply = !r ? 'No te he entendido del todo. Prueba con días y horas, por ejemplo <i>"martes y jueves 1 h y el sábado 3 h"</i>, o ajusta la semana a mano con el botón de abajo.'
-      : await applyWeek(profile, r.week, r.reset ? null : r.avail);
-    log.push({ from: 'me', html: escH(text) }, { from: 'bot', html: reply });
+    const feel = feelingChange(text, await ensurePlan(profile));
+    let reply;
+    if (feel) { await applyChange(profile, feel); reply = `${feel.text}<br><span class="muted">Puedes deshacerlo en "Cambios del plan".</span>`; }
+    else {
+      const r = parse(text, availOf(profile.answers), DAY_KEYS.indexOf(profile.answers.longDay));
+      reply = !r ? 'No te he entendido del todo. Prueba con días y horas, por ejemplo <i>"martes y jueves 1 h y el sábado 3 h"</i>, o ajusta la semana a mano con el botón de abajo.'
+        : await applyWeek(profile, r.week, r.reset ? null : r.avail);
+    }
+    const note = log.at(-1).note;
+    log.push({ from: 'bot', html: (note ? `<span class="muted small">${note} Te respondo con el chat sencillo:</span><br>` : '') + reply });
     await store.set('chat', log.slice(-40));
     coach(profile);
   }
+}
+
+// Resumen de la semana pasada (con IA si hay clave).
+async function weeklyScreen(profile, force = false) {
+  show(`<section><button class="back" data-back>‹ Ajustar</button><h1>Resumen de la semana</h1><p class="muted">Preparando el resumen…</p></section>`, e => { if (e.target.closest('[data-back]')) coach(profile); });
+  const w = await weeklySummary(profile, force);
+  if (w) { w.seen = true; await store.set('weekly', w); }
+  show(`<section>
+      <button class="back" data-back>‹ Ajustar</button>
+      <p class="kicker">${w ? `Semana del ${fmtDate(w.week, { day: 'numeric', month: 'long' })}` : 'Resumen'}</p>
+      <h1>Resumen de la semana</h1>
+      <div class="card">${w ? toHtml(w.text) : '<p class="muted">Todavía no hay una semana terminada en tu plan.</p>'}</div>
+      ${w && !w.ai && (await getKey()) ? '<p class="muted small">La IA no ha respondido: este es el resumen con tus números.</p>' : ''}
+      ${w ? '<button class="btn ghost wide" data-redo>Volver a generarlo</button>' : ''}
+    </section>`, e => {
+    if (e.target.closest('[data-back]')) return coach(profile);
+    if (e.target.closest('[data-redo]')) return weeklyScreen(profile, true);
+  });
 }
 
 async function manualWeek(profile, offset) {

@@ -204,7 +204,13 @@ export async function applyChange(profile, change) {
   let plan = await store.get('plan');
   const A = plan.adapt ??= {}; A.mods ??= []; A.log ??= []; A.proposals ??= []; A.dismissed ??= [];
   A.mods.push(...change.mods.map(m => ({ ...m, key: change.key })));
-  A.log.unshift({ key: change.key, at: todayISO(), title: change.title, text: change.text, undoable: change.mods.length > 0, seen: true });
+  // Cambios de disponibilidad (días que no puedes): se guarda lo anterior para poder deshacerlo.
+  let undo;
+  if (change.overrides) {
+    plan.overrides ??= {}; undo = { overrides: {} };
+    for (const [ws, av] of Object.entries(change.overrides)) { undo.overrides[ws] = plan.overrides[ws] ?? null; if (av) plan.overrides[ws] = av; else delete plan.overrides[ws]; }
+  }
+  A.log.unshift({ key: change.key, at: todayISO(), title: change.title, text: change.text, undoable: change.mods.length > 0 || !!undo, seen: true, ...(undo ? { undo } : {}) });
   plan = generatePlan(profile, new Date(), plan);
   await store.set('plan', plan);
   return plan;
@@ -215,6 +221,7 @@ export async function undoChange(profile, key) {
   const A = plan.adapt, l = A.log.find(x => x.key === key);
   A.mods = A.mods.filter(m => m.key !== key);
   if (l) Object.assign(l, { undone: true, seen: true });
+  if (l?.undo?.overrides) for (const [ws, av] of Object.entries(l.undo.overrides)) { if (av) plan.overrides[ws] = av; else delete plan.overrides[ws]; }
   if (l?.undo?.ftp || l?.undo?.hrMax) {
     const p = await store.get('profile');
     const np = buildProfile({ ...p.answers, ...l.undo }, p);
