@@ -15,3 +15,4 @@ Fase 5: adaptación del plan (sesión fallada recolocada, recuperación por fres
 Fase 6: entrenador con IA (Gemini, clave solo en el móvil): chat con tus datos, cambios del plan en lenguaje natural con deshacer y resumen semanal.
 Prueba completa (v23): rutas sin recorridos rotos ni de más ciudad de la necesaria (máx. 3), fondos con tempo en llano, IA más rápida (Gemini 3.x pensando poco), chequeo diario en la copia y nombres de Strava con símbolos.
 Rutas (v24): mancha urbana real de cualquier ciudad por densidad de calles (OpenFreeMap), llanos más cortos si hace falta y, si no hay ruta perfecta, las que menos ciudad tienen avisando de los km urbanos.
+Rutas (v25): los pueblos y ciudades pequeñas (mancha de menos de 8 km²) no cuentan como ciudad, menos tráfico permitido con aviso de km con tráfico, km de sobra acotados (máx. 1,5×) y, si la salida cae donde no hay calles para bici, se mueve a la más cercana.
