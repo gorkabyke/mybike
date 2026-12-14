@@ -17,3 +17,7 @@ Prueba completa (v23): rutas sin recorridos rotos ni de más ciudad de la necesa
 Rutas (v24): mancha urbana real de cualquier ciudad por densidad de calles (OpenFreeMap), llanos más cortos si hace falta y, si no hay ruta perfecta, las que menos ciudad tienen avisando de los km urbanos.
 Rutas (v25): los pueblos y ciudades pequeñas (mancha de menos de 8 km²) no cuentan como ciudad, menos tráfico permitido con aviso de km con tráfico, km de sobra acotados (máx. 1,5×) y, si la salida cae donde no hay calles para bici, se mueve a la más cercana.
 Rutas (v26): cada entreno pide su ruta (km por duración y ritmo ±20 %, desnivel máximo por tipo); la sesión se coloca sobre la ruta (calentamiento, aproximación, series numeradas, recuperaciones, vuelta a la calma) y se eligen las rutas en las que las series caen en buen terreno; mapa y perfil coloreados por zona con leyenda, tabla por km con potencia, puntos de las series en el GPX, y botón para probar con más km cuando desde la salida no encaja.
+
+## Pruebas
+
+Antes de cada publicación: `npm install` (una vez) y `npm test`. Hay pruebas de la lógica (`tests/unit.test.mjs`) y un recorrido completo de la app en Chromium con Strava, Gemini y los servicios de rutas simulados (`tests/e2e.cjs`, `VERBOSE=1` para ver cada pantalla). GitHub las pasa solas en cada push (pestaña Actions).

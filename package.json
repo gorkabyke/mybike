@@ -1,0 +1,13 @@
+{
+  "name": "mybike",
+  "private": true,
+  "description": "MyBike: app de entrenamiento de ciclismo (PWA sin compilación).",
+  "scripts": {
+    "test": "node --test tests/unit.test.mjs && node tests/e2e.cjs",
+    "test:unit": "node --test tests/unit.test.mjs",
+    "test:e2e": "node tests/e2e.cjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.50.0"
+  }
+}

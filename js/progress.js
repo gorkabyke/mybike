@@ -6,7 +6,7 @@ import { WORKOUTS, buildSession, metrics } from './workouts.js';
 import { forecast, forecastChart } from './adapt.js';
 
 export const getActivities = async () => (await store.get('activities')) ?? [];
-const saveActivities = list => store.set('activities', list.sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id)));
+export const saveActivities = list => store.set('activities', list.sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id)));
 
 // Cumplimiento de una sesión planificada según lo registrado ese día.
 export function statusOf(session, activities) {

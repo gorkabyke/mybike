@@ -5,7 +5,8 @@ import { WORKOUTS, KINDS, buildSession, metrics, target, zoneOf, ZONE_COLORS } f
 import { generatePlan, PHASES, DAY_KEYS, weekStartOf } from './plan.js';
 import { parse, parseRange } from './chat.js';
 import { availOf } from './profile.js';
-import { getActivities, statusOf, statusBadge, logActivity } from './progress.js';
+import { getActivities, statusOf, statusBadge, logActivity, saveActivities } from './progress.js';
+import { rpeTSS } from './analysis.js';
 import { exportSession } from './export.js';
 import { routesScreen } from './routes.js';
 import { getKey, setKey, ask, toHtml, weeklySummary } from './coachai.js';
@@ -62,6 +63,8 @@ export async function today(profile, ckOpen = false) {
     weeklySummary(profile).then(w => { today.busy = false; if (w && document.querySelector('.tabbar [data-tab=today].on')) today(profile); }).catch(() => { today.busy = false; });
   }
   const ss = allSessions(plan);
+  // Salida de Strava de los últimos días sin sensaciones: se pregunta (afina la carga y la adaptación del plan).
+  const ask = acts.filter(a => a.source === 'strava' && !a.rpe && !a.rpeSkip && a.date >= addDaysISO(t, -6)).sort((a, b) => b.date.localeCompare(a.date))[0];
   const todays = ss.filter(s => s.date === t);
   const next = ss.find(s => s.date > t);
   const week = plan.weeks.find(w => w.start <= t && t < addDaysISO(w.start, 7));
@@ -76,10 +79,18 @@ export async function today(profile, ckOpen = false) {
         <div class="actions"><button class="btn small-btn" data-wseen>Entendido</button></div></div>` : ''}
       ${adaptCards(plan, profile)}
       ${todays.length ? todays.map(s => sessionCard(s, profile, true, acts)).join('') : '<div class="card"><b>Día de descanso</b><p class="muted">Descansar también es entrenar: aquí se asimila el trabajo.</p></div>'}
+      ${ask ? rpeAsk(ask, t) : ''}
       ${checkinCard(well[t], ckOpen)}
       <div class="actions"><button class="btn ghost" data-route>Crear ruta</button><button class="btn ghost" data-log>Registrar entreno</button></div>
       ${next ? `<h2 class="sec">Próxima sesión</h2>${sessionCard(next, profile, false, acts)}` : ''}
     </section>`, async e => {
+    const ar = e.target.closest('[data-arpe]');
+    if (ar || e.target.closest('[data-askip]')) {
+      const a = acts.find(x => x.id === ask.id);
+      if (ar) { a.rpe = +ar.dataset.arpe; if (a.loadBy === 'sensaciones' || a.loadBy === 'estimación') { a.tss = rpeTSS(a.min, a.rpe); a.loadBy = 'sensaciones'; } }
+      else a.rpeSkip = true;
+      await saveActivities(acts); return today(profile);
+    }
     const ck = e.target.closest('[data-ck]');
     if (ck) { ck.parentElement.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === ck)); return; }
     if (e.target.closest('[data-checkin-open]')) return today(profile, true);
@@ -121,6 +132,14 @@ async function moveSession(from, to) {
   return pair ? `Aviso: el ${fmtDate(pair, { weekday: 'long' })} y el día siguiente quedan dos sesiones exigentes seguidas. Si puedes, deja un día suave entre ellas.` : null;
 }
 
+function rpeAsk(a, t) {
+  const when = a.date === t ? 'hoy' : a.date === addDaysISO(t, -1) ? 'ayer' : fmtDate(a.date, { weekday: 'long' });
+  return `<div class="card hint"><h2>¿Qué tal fue tu salida de ${when}?</h2>
+    <p class="muted small">${escH(a.name)} · ${hm(a.min)}${a.distKm ? ` · ${a.distKm} km` : ''}. Con tu nota afino la carga y el plan.</p>
+    <div class="chips rpe">${Array.from({ length: 10 }, (_, i) => `<button type="button" class="chip" data-arpe="${i + 1}">${i + 1}</button>`).join('')}</div>
+    <p class="muted small">1 = paseo · 5 = exigente pero cómodo · 10 = máximo</p>
+    <div class="actions"><button class="btn ghost small-btn" data-askip>Ahora no</button></div></div>`;
+}
 const addDaysISO = (d, n) => { const x = new Date(d + 'T12:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
 
 function openSession(e, profile, back) {
