@@ -22,36 +22,53 @@ const esc = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', 
 export const toHtml = t => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/^\s*[-*] /gm, '• ').replace(/\n/g, '<br>');
 
 // Elige el modelo "flash" más reciente disponible para la clave (se guarda 7 días).
-async function model(key) {
+// Modelos "flash" disponibles para la clave, primero los estables (se guardan 7 días). Si uno falla se prueba el siguiente.
+async function models(key) {
   const c = await store.get('aiModel');
-  if (c && Date.now() - c.at < 7 * 864e5) return c.name;
-  let name = 'models/gemini-2.5-flash';
+  if (c?.list && Date.now() - c.at < 7 * 864e5) return c.list;
+  let list = [];
   try {
     const r = await fetch(`${API}/models?pageSize=200`, { headers: { 'x-goog-api-key': key } });
     if (r.status === 400 || r.status === 403) throw new Error('La clave de la IA no es válida.');
-    const list = ((await r.json()).models ?? []).filter(m => (m.supportedGenerationMethods ?? []).includes('generateContent')
-      && /flash/.test(m.name) && !/lite|image|tts|audio|live|thinking|exp|embed|8b/.test(m.name));
-    const ver = m => parseFloat(m.name.match(/gemini-(\d+(?:\.\d+)?)/)?.[1] ?? 0) - (/preview/.test(m.name) ? 0.05 : 0);
+    list = ((await r.json()).models ?? []).filter(m => (m.supportedGenerationMethods ?? []).includes('generateContent')
+      && /flash/.test(m.name) && !/lite|image|tts|audio|live|thinking|exp|embed|8b|computer|robotics/.test(m.name)).map(m => m.name);
+    const ver = n => parseFloat(n.match(/gemini-(\d+(?:\.\d+)?)/)?.[1] ?? 0) - (/preview|-\d{2}-\d{4}|-\d{3}$/.test(n) ? 10 : 0);
     list.sort((a, b) => ver(b) - ver(a));
-    if (list[0]) name = list[0].name;
   } catch (e) { if (/clave/.test(e.message)) throw e; }
-  await store.set('aiModel', { name, at: Date.now() });
-  return name;
+  list = [...new Set([...list.slice(0, 3), 'models/gemini-flash-latest', 'models/gemini-2.5-flash'])];
+  await store.set('aiModel', { list, at: Date.now() });
+  return list;
 }
-
-async function gemini(key, system, contents, schema, retry = true) {
-  const m = await model(key);
-  const r = await fetch(`${API}/${m}:generateContent`, {
-    method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents,
-      generationConfig: { temperature: 0.4, ...(schema ? { responseMimeType: 'application/json', responseSchema: schema } : {}) } }) });
-  if (r.status === 404 && retry) { await store.del('aiModel'); return gemini(key, system, contents, schema, false); }   // modelo retirado
-  if (r.status === 429) throw new Error('Has llegado al límite gratuito de la IA por ahora. Prueba en un rato.');
-  if (r.status === 400 || r.status === 403) { const t = await r.text(); throw new Error(/API key|API_KEY|permission/i.test(t) ? 'La clave de la IA no es válida.' : 'La IA no ha entendido la petición.'); }
-  if (!r.ok) throw new Error('La IA no responde ahora mismo.');
-  const txt = (await r.json()).candidates?.[0]?.content?.parts?.map(p => p.text ?? '').join('') ?? '';
-  if (!schema) return txt.trim();
-  try { return JSON.parse(txt); } catch { return { reply: txt, actions: [] }; }
+async function gemini(key, system, contents, schema) {
+  const list = await models(key);
+  let last = '';
+  for (const m of list.slice(0, 3)) for (let k = 0; k < 2; k++) {
+    let r;
+    try {
+      r = await fetch(`${API}/${m}:generateContent`, {
+        method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents,
+          generationConfig: { temperature: 0.4, ...(schema ? { responseMimeType: 'application/json', responseSchema: schema } : {}) } }) });
+    } catch { last = 'sin conexión'; break; }
+    if (r.ok) {
+      if (list[0] !== m) await store.set('aiModel', { list: [m, ...list.filter(x => x !== m)], at: Date.now() });
+      const txt = (await r.json()).candidates?.[0]?.content?.parts?.filter(p => !p.thought).map(p => p.text ?? '').join('') ?? '';
+      if (!schema) return txt.trim();
+      try { return JSON.parse(txt); } catch { return { reply: txt, actions: [] }; }
+    }
+    const t = (await r.text().catch(() => '')).slice(0, 300);
+    if (r.status === 400 || r.status === 403) {
+      if (/API key|API_KEY|PERMISSION|permission/.test(t) && !/model/i.test(t)) throw new Error('La clave de la IA no es válida.');
+      last = `${r.status} ${t.match(/"message":\s*"([^"]{0,120})/)?.[1] ?? ''}`; break;       // este modelo no admite la petición: el siguiente
+    }
+    if (r.status === 429) { last = '429'; break; }
+    last = `${r.status}`;
+    if (r.status === 404) break;                     // modelo retirado
+    if (k) break; await new Promise(ok => setTimeout(ok, 800));   // 500/503: saturado, se reintenta una vez
+  }
+  if (last === '429') throw new Error('Has llegado al límite gratuito de la IA por ahora. Prueba en un rato.');
+  await store.del('aiModel');
+  throw new Error(`La IA no responde ahora mismo (${last || 'error'}).`);
 }
 
 // ---------- Contexto: los datos reales del ciclista, resumidos ----------

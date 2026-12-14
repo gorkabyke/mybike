@@ -3,7 +3,7 @@ import * as store from './store.js';
 import { show, fmtDate, todayISO, hm } from './ui.js';
 import { WORKOUTS, KINDS, buildSession, metrics, target, zoneOf, ZONE_COLORS } from './workouts.js';
 import { generatePlan, PHASES, DAY_KEYS, weekStartOf } from './plan.js';
-import { parse } from './chat.js';
+import { parse, parseRange } from './chat.js';
 import { availOf } from './profile.js';
 import { getActivities, statusOf, statusBadge, logActivity } from './progress.js';
 import { exportSession } from './export.js';
@@ -325,7 +325,10 @@ export async function coach(profile) {
   const msgs = document.querySelector('.msgs'); msgs.lastElementChild?.scrollIntoView({ block: 'end' });
   document.querySelector('form.composer').onsubmit = e => { e.preventDefault(); const v = e.target.q.value.trim(); if (v) send(v); };
 
+  let busy = false;
   async function send(text) {
+    if (busy) return; busy = true;
+    document.querySelectorAll('form.composer input, form.composer button, .sugg .chip').forEach(el => { el.disabled = true; });
     log.push({ from: 'me', html: escH(text), text });
     if (key) {
       msgs.insertAdjacentHTML('beforeend', `<div class="bubble me">${escH(text)}</div><div class="bubble bot muted">Pensando…</div>`);
@@ -342,8 +345,10 @@ export async function coach(profile) {
       }
     }
     const feel = feelingChange(text, await ensurePlan(profile));
+    const range = parseRange(text, todayISO());
     let reply;
-    if (feel) { await applyChange(profile, feel); reply = `${feel.text}<br><span class="muted">Puedes deshacerlo en "Cambios del plan".</span>`; }
+    if (range) reply = await applyRange(profile, range);
+    else if (feel) { await applyChange(profile, feel); reply = `${feel.text}<br><span class="muted">Puedes deshacerlo en "Cambios del plan".</span>`; }
     else {
       const r = parse(text, availOf(profile.answers), DAY_KEYS.indexOf(profile.answers.longDay));
       reply = !r ? 'No te he entendido del todo. Prueba con días y horas, por ejemplo <i>"martes y jueves 1 h y el sábado 3 h"</i>, o ajusta la semana a mano con el botón de abajo.'
@@ -354,6 +359,27 @@ export async function coach(profile) {
     await store.set('chat', log.slice(-40));
     coach(profile);
   }
+}
+
+// Disponibilidad para un rango de fechas (vacaciones, viajes). Se puede deshacer en "Cambios del plan".
+async function applyRange(profile, r) {
+  const plan = await ensurePlan(profile), t = todayISO();
+  const base = availOf(profile.answers), longI = DAY_KEYS.indexOf(profile.answers.longDay), big = Math.max(...base);
+  const overrides = {};
+  let n = 0;
+  for (let d = r.from < t ? t : r.from, k = 0; d <= r.to && k < 90; d = addDaysISO(d, 1), k++) {
+    const ws = weekStartOf(new Date(d + 'T12:00:00'));
+    if (!plan.weeks.some(w => w.start === ws)) continue;
+    const i = (new Date(d + 'T12:00:00Z').getUTCDay() + 6) % 7;
+    const av = overrides[ws] ??= [...(plan.overrides[ws] ?? base)];
+    av[i] = r.mode === 'off' ? 0 : r.min ?? Math.max(base[i], i >= 5 || i === longI ? big : 120);
+    n++;
+  }
+  if (!n) return 'Esas fechas quedan fuera de tu plan.';
+  const span = `del ${fmtDate(r.from < t ? t : r.from, { day: 'numeric', month: 'long' })} al ${fmtDate(r.to, { day: 'numeric', month: 'long' })}`;
+  const text = r.mode === 'off' ? `Sin entrenar ${span}.` : `Disponibilidad ampliada ${span}: ${r.min ? `${hm(r.min)} cada día` : 'todos los días (2 h entre semana y salida larga el fin de semana)'}.`;
+  await applyChange(profile, { key: `range:${Date.now()}`, title: r.mode === 'off' ? 'Días sin entrenar' : 'Más disponibilidad', text, mods: [], overrides });
+  return `Hecho. ${text} ${r.mode === 'off' ? 'Las semanas siguientes recuperan parte de la carga, sin pasarse.' : 'La carga sigue tu progresión, que es lo seguro; con más días disponibles se reparte mejor y caben salidas más largas.'}<br><span class="muted">Puedes deshacerlo en "Cambios del plan".</span>`;
 }
 
 // Resumen de la semana pasada (con IA si hay clave).

@@ -100,3 +100,32 @@ export function parse(text, base, longDay) {
   }
   return { week, avail };
 }
+
+// Rangos de fechas: "del 19 al 5 de enero", "a partir del 19 hasta el 5 de enero", "desde el 3 de marzo hasta el 10".
+// Devuelve { from, to, mode: 'off' | 'full', min? } o null. today: 'AAAA-MM-DD'.
+const MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+const MON_RE = `(?:\\s+de\\s+(${MONTHS.join('|')}|setiembre))?`;
+export function parseRange(text, today) {
+  const t = norm(text);
+  const re = new RegExp(`(?:del|desde el|desde|a partir del|a partir de el|entre el)\\s+(\\d{1,2})${MON_RE}\\s+(?:al|hasta el|hasta|y el)\\s+(\\d{1,2})${MON_RE}`);
+  const m = t.match(re);
+  if (!m) return null;
+  const mon = w => w ? (w === 'setiembre' ? 8 : MONTHS.indexOf(w)) : null;
+  const [ty, tm] = today.split('-').map(Number);
+  const d1 = +m[1], d2 = +m[3];
+  let m2 = mon(m[4]), m1 = mon(m[2]);
+  if (m2 == null && m1 == null) { m1 = tm - 1; if (+today.slice(8) > d1 + 7) m1 = (m1 + 1) % 12; }
+  if (m1 == null) m1 = d1 <= d2 ? m2 : (m2 + 11) % 12;
+  if (m2 == null) m2 = d2 >= d1 ? m1 : (m1 + 1) % 12;
+  // Año: la primera fecha que no quede más de una semana en el pasado.
+  const mk = (y, mo, d) => new Date(Date.UTC(y, mo, d)).toISOString().slice(0, 10);
+  let y1 = ty, from = mk(y1, m1, d1);
+  if (from < mk(ty, tm - 1, +today.slice(8) - 7)) from = mk(++y1, m1, d1);
+  let to = mk(y1, m2, d2); if (to < from) to = mk(y1 + 1, m2, d2);
+  if (d1 > 31 || d2 > 31) return null;
+  const off = /(no puedo|no podr[eé]|no voy a poder|viaje|sin bici|sin entrenar|fuera|boda|trabajo)/.test(t) && !/(plena|total|libre|m[aá]s tiempo|todos los d[ií]as|cuando quiera)/.test(t);
+  const full = /(plena|total|libre|vacaciones|m[aá]s tiempo|todos los d[ií]as|cuando quiera|disponible|disponibilidad|puedo entrenar)/.test(t);
+  if (!off && !full) return null;
+  const dur = durations(t)[0]?.min;
+  return { from, to, mode: off ? 'off' : 'full', ...(dur ? { min: dur } : {}) };
+}
