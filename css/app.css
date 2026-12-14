@@ -174,3 +174,6 @@ input:focus { border-color: var(--accent); }
 .card.undone { opacity: .55; }
 path.dash { stroke-dasharray: 5 4; }
 .fc-row { display: flex; justify-content: space-between; margin-top: 6px; }
+.snum { min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; color: #111; font: 700 12px/20px system-ui; text-align: center; border: 2px solid #fff; box-shadow: 0 1px 3px rgba(0,0,0,.5); }
+.mlegend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; margin: 6px 0 2px; }
+.mlegend i { display: inline-block; width: 14px; height: 6px; border-radius: 3px; margin-right: 4px; vertical-align: middle; }

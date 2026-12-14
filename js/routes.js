@@ -4,7 +4,8 @@ import { hav, detectClimbs, detectFlats, speedAt, climbMinutes } from './climbs.
 import { planRoutes, terrainFor, sessionNeed, estMinutes, SPEED, setOrsKey } from './planner.js';
 import { syncTracks, rideStream } from './strava.js';
 import { show, hm, fmtDate } from './ui.js';
-import { WORKOUTS, buildSession, metrics } from './workouts.js';
+import { WORKOUTS, buildSession, metrics, target, ZONE_COLORS } from './workouts.js';
+import { placeSession } from './session.js';
 import { shareFile } from './export.js';
 
 const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
@@ -13,9 +14,10 @@ const R = 6371, rad = d => d * Math.PI / 180;
 const TERRAIN_TXT = { climb: 'Busca la ruta con más subida para hacer las series en un puerto.', flat: 'Prioriza la ruta más llana para hacer las series sin interrupciones.', any: 'Ruta a ritmo libre.' };
 
 // ---------- GPX ----------
-export function toGPX(name, coords) {
+export function toGPX(name, coords, wpts = []) {
+  const wp = wpts.map(w => `<wpt lat="${w.lat}" lon="${w.lon}"><name>${w.name.replace(/[&<>]/g, '')}</name></wpt>`).join('');
   const pts = coords.map(([lon, lat, ele]) => `<trkpt lat="${lat}" lon="${lon}">${ele != null ? `<ele>${ele}</ele>` : ''}</trkpt>`).join('');
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="MyBike" xmlns="http://www.topografix.com/GPX/1/1"><metadata><name>${name}</name></metadata><trk><name>${name}</name><trkseg>${pts}</trkseg></trk></gpx>\n`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="MyBike" xmlns="http://www.topografix.com/GPX/1/1"><metadata><name>${name}</name></metadata>${wp}<trk><name>${name}</name><trkseg>${pts}</trkseg></trk></gpx>\n`;
 }
 
 // Perfil de altimetría con las subidas (naranja) y el tramo llano para las series (verde) sombreados.
@@ -25,7 +27,7 @@ function profileChart(coords, marks = []) {
   const step = Math.max(1, Math.floor(pts.length / 300));
   const X = km => (km / d * 300).toFixed(1);
   const path = pts.filter((_, i) => i % step === 0).map(([x, y], i) => `${i ? 'L' : 'M'}${X(x)} ${(78 - (y - lo) / (hi - lo) * 70).toFixed(1)}`).join('');
-  const bands = marks.map(m => `<rect x="${X(m.startKm)}" y="0" width="${(X(m.endKm) - X(m.startKm)).toFixed(1)}" height="80" fill="${m.color}" opacity=".22"/>`).join('');
+  const bands = marks.map(m => `<rect x="${X(m.startKm)}" y="0" width="${(X(m.endKm) - X(m.startKm)).toFixed(1)}" height="80" fill="${m.color}" opacity="${m.op ?? 0.22}"/>`).join('');
   const labels = marks.map(m => `<span style="left:${(m.startKm + m.endKm) / 2 / d * 100}%;color:${m.color}">${m.label}</span>`).join('');
   return `<div class="pchart"><svg class="chart" viewBox="0 0 300 80" preserveAspectRatio="none">${bands}<path d="${path}L300 80L0 80Z" fill="rgba(255,106,26,.25)" stroke="#ff6a1a" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>${labels}</div>
     <p class="muted small">Altitud ${Math.round(lo)}–${Math.round(hi)} m · ${d.toFixed(0)} km</p>`;
@@ -75,7 +77,8 @@ export async function routesScreen(profile, session, back) {
   const pref = terrainFor(session?.id);
   const need = sessionNeed(session, profile);
   const mins = session ? metrics(buildSession(session.id, session.min)).min : 90;
-  let km = Math.round(mins / 60 * (pref === 'climb' ? 20 : SPEED));
+  const spec = need.spec;
+  let km = Math.round(spec && pref !== 'climb' ? spec.flatKm : mins / 60 * (pref === 'climb' ? 20 : SPEED));
   let start = await defaultStart(profile), routes = [], sel = 0, map, favMode = false;
   const intro = pref === 'climb' && need.min ? `Busca un puerto cercano de al menos ${hm(need.min)} de subida para las series.`
     : pref === 'flat' && need.min ? `Busca el tramo llano más largo para series de ${hm(need.min)}.` : TERRAIN_TXT[pref];
@@ -86,6 +89,7 @@ export async function routesScreen(profile, session, back) {
       <h1>${session ? WORKOUTS[session.id].name : 'Ruta libre'}</h1>
       <p class="muted">${session ? `${fmtDate(session.date, { weekday: 'long', day: 'numeric', month: 'short' })} · ${hm(mins)} · ` : ''}${intro}</p>
       <div id="map" class="map"><p class="muted center">Cargando mapa…</p></div>
+      <div class="mlegend"></div>
       <p class="muted small">Toca el mapa para cambiar el punto de salida.</p>
       <div class="routebar">
         <button class="btn ghost" data-gps>📍 Mi ubicación</button>
@@ -121,7 +125,8 @@ export async function routesScreen(profile, session, back) {
     }
     if (t.hasAttribute('data-gpx')) {
       const r = routes[sel], name = r.name ?? `MyBike ${session ? WORKOUTS[session.id].name : 'ruta'} ${r.km.toFixed(0)} km`;
-      return shareFile(new File([toGPX(name, r.coords)], `${name.replace(/[\s/]+/g, '-')}.gpx`, { type: 'application/gpx+xml' }));
+      const wpts = (r.plan?.segs ?? []).filter(x => x.work).map(x => ({ lon: r.coords[x.from][0], lat: r.coords[x.from][1], name: `${x.repeats ? 'Series' : 'S' + x.n} ${x.b.label} ${target(x.b, profile)}` }));
+      return shareFile(new File([toGPX(name, r.coords, wpts)], `${name.replace(/[\s/]+/g, '-')}.gpx`, { type: 'application/gpx+xml' }));
     }
   });
 
@@ -153,7 +158,7 @@ export async function routesScreen(profile, session, back) {
         paint: { 'line-color': ['get', 'color'], 'line-width': ['get', 'width'], 'line-opacity': ['get', 'op'] } });
       map.addSource('marks', { type: 'geojson', data: marksFc() });
       map.addLayer({ id: 'marks', type: 'line', source: 'marks', layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': ['get', 'color'], 'line-width': 9, 'line-opacity': 0.9 } });
+        paint: { 'line-color': ['get', 'color'], 'line-width': ['get', 'w'], 'line-opacity': 0.95 } });
       if (routes.length) draw();
     });
     window._mbMarker = marker;
@@ -166,6 +171,8 @@ export async function routesScreen(profile, session, back) {
   // Tramos destacados de la ruta elegida: subidas y tramo llano para las series.
   function marks(r) {
     if (!r) return [];
+    if (r.plan) { const many = r.plan.segs.filter(x => x.work).length > 6;
+      return r.plan.segs.filter(x => !x.home && x.endKm > x.startKm).map(x => ({ ...x, op: 0.4, label: !x.work ? '' : x.repeats ? `Series ×${x.n}` : many ? (x.n === 1 ? `Series 1–${r.plan.segs.filter(y => y.work).length}` : '') : `${x.n}` })); }
     // Subidas: ↗1, ↗2… · donde van las series (puerto elegido o tramo llano), en verde y con la etiqueta "Series".
     const withSeries = session && need.min;
     const m = (r.climbs ?? []).map((c, i) => pref === 'climb' && c === r.climb && withSeries
@@ -175,11 +182,19 @@ export async function routesScreen(profile, session, back) {
   }
   function marksFc() {
     return { type: 'FeatureCollection', features: marks(routes[sel]).map(m => ({ type: 'Feature',
-      geometry: { type: 'LineString', coordinates: routes[sel].coords.slice(m.from, m.to + 1).map(c => [c[0], c[1]]) }, properties: { color: m.color } })) };
+      geometry: { type: 'LineString', coordinates: routes[sel].coords.slice(m.from, m.to + 1).map(c => [c[0], c[1]]) }, properties: { color: m.color, w: m.work ? 9 : 6 } })) };
   }
   function updateMap() {
     if (!map?.getSource('routes')) return;
     map.getSource('routes').setData(fc()); map.getSource('marks').setData(marksFc());
+    // Número de cada serie en el mapa, al empezarla.
+    (window._mbSeries ?? []).forEach(m => m.remove());
+    const r = routes[sel];
+    const ws = (r?.plan?.segs ?? []).filter(x => x.work);
+    window._mbSeries = (ws.length > 6 ? ws.slice(0, 1) : ws).map(x => {
+      const el = document.createElement('div'); el.className = 'snum'; el.style.background = x.color; el.textContent = x.repeats ? `×${x.n}` : ws.length > 6 ? `1–${ws.length}` : x.n;
+      return new maplibregl.Marker({ element: el }).setLngLat(r.coords[x.from].slice(0, 2)).addTo(map);
+    });
   }
 
   function gps() {
@@ -195,8 +210,10 @@ export async function routesScreen(profile, session, back) {
   function analyze(r) {
     const climbs = r.climbs ?? detectClimbs(r.coords);
     const best = pref === 'climb' ? climbs.map(c => ({ c, t: climbMinutes(c, need.watts, need.kg) })).sort((a, b) => b.t - a.t)[0] : null;
-    return { ...r, climbs, climb: r.climb ?? best?.c ?? null, climbMin: r.climbMin ?? (best ? Math.round(best.t) : 0),
-      flat: r.flat ?? (pref === 'flat' ? detectFlats(r.coords)[0] ?? null : null) };
+    const climb = r.climb ?? best?.c ?? null;
+    return { ...r, climbs, climb, climbMin: r.climbMin ?? (best ? Math.round(best.t) : 0),
+      flat: r.flat ?? (pref === 'flat' ? detectFlats(r.coords)[0] ?? null : null),
+      plan: r.plan ?? (spec ? placeSession(r.coords, spec, () => false, pref === 'climb' ? climb : null) : null) };
   }
 
   async function gen() {
@@ -227,14 +244,14 @@ export async function routesScreen(profile, session, back) {
   function draw() {
     const r = routes[sel];
     const tag = x => x.own ? `Tu salida: ${esc(x.own)}` : x.via ? `${x.via.name ? esc(x.via.name) : x.via.mine ? 'Subida que conoces' : 'Puerto'}` : pref === 'flat' && x.flat ? `Llano ${n1(x.flat.km)} km` : x.fam > 0.6 ? 'Tus carreteras' : '';
-    const sub = x => x.climb ? ` · subida de ${x.climbMin}′` : '';
+    const sub = x => (x.climb && pref === 'climb' ? ` · subida de ${x.climbMin}′` : '') + (x.plan && spec.series && pref !== 'any' ? ` · series en ${pref === 'climb' ? 'subida' : 'llano'} ${Math.round(x.plan.fit * 100)} %` : '');
     document.querySelector('.rlist').innerHTML = favMode ? '' : routes.map((x, i) => `<button class="card session${i === sel ? ' sel' : ''}" data-r="${i}">
       <b><i class="dot" style="background:${COLORS[i % 4]}"></i>Ruta ${'ABCD'[i]}${tag(x) ? ` <span class="st ok">${tag(x)}</span>` : ''}</b>
       <span class="muted">${n1(x.km)} km · ${Math.round(x.up)} m+ · ~${hm(estMinutes(x.km, x.up))}${sub(x)}${x.cityKm >= 2 ? ` · ${Math.round(x.cityKm)} km de ciudad` : ''}${x.traffic >= 2 ? ` · ${Math.round(x.traffic)} km con tráfico` : ''}</span></button>`).join('');
     const ms = marks(r);
     document.querySelector('.rdetail').innerHTML = `<div class="card"><h2>${favMode ? '★ ' + esc(r.name) : `Perfil de la ruta ${'ABCD'[sel]}`}</h2>${profileChart(r.coords, ms)}
         ${favMode ? `<p class="muted small">${n1(r.km)} km · ${r.up} m+ · ~${hm(estMinutes(r.km, r.up))}</p>` : ''}</div>
-      ${seriesHint(r)}
+      ${r.plan && !favMode ? sessionCard(r) : seriesHint(r)}
       ${r.climbs.length ? `<div class="card"><h2>Subidas</h2><table class="zones"><tbody>${r.climbs.map((c, i) => `
         <tr><td class="zid" style="color:${pref === 'climb' && c === r.climb && session && need.min ? '#36c28a' : '#ff5a5a'}">↗${i + 1}</td><td>km ${n1(c.startKm)}–${n1(c.endKm)}<br><span class="muted small">${climbTxt(c)}</span></td>
         <td class="num">~${Math.round(climbMinutes(c, need.watts, need.kg))}′</td></tr>`).join('')}</tbody></table>
@@ -242,11 +259,41 @@ export async function routesScreen(profile, session, back) {
       <button class="btn wide" data-gpx>Exportar GPX para el ciclocomputador</button>
       ${favMode ? '<button class="btn ghost wide" data-del>Borrar de favoritas</button>'
         : `<div class="routebar"><input name="favname" maxlength="60" placeholder="${esc(`${session ? WORKOUTS[session.id].name : 'Ruta'} ${r.km.toFixed(0)} km`)}"><button class="btn ghost" data-save>☆ Guardar</button></div>`}`;
+    legend(r);
     updateMap();
     if (map?.getSource('routes')) {
       const lons = r.coords.map(c => c[0]), lats = r.coords.map(c => c[1]);
       map.fitBounds([[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]], { padding: 30 });
     }
+  }
+
+  // Leyenda de colores (zonas que aparecen en la ruta elegida).
+  function legend(r) {
+    const el = document.querySelector('.mlegend'); if (!el) return;
+    const zs = [...new Set((r?.plan?.segs ?? []).filter(x => !x.home).map(x => x.zone))].sort();
+    el.innerHTML = zs.map(z => `<span><i style="background:${ZONE_COLORS[z]}"></i>${ZNAMES[z]}</span>`).join('') + (zs.length ? '<span class="muted">· nº = serie</span>' : '');
+  }
+  // La sesión tramo a tramo sobre la ruta.
+  function sessionCard(r) {
+    const p = r.plan, segs = p.segs.filter(x => !x.home && (x.endKm - x.startKm > 0.05 || x.work));
+    const works = segs.filter(x => x.work);
+    const dur = m => m < 1 ? `${Math.round(m * 60)}″` : hm(Math.round(m));
+    const row = (x, label, min, tgt) => `<tr><td class="zid"><i class="dot" style="background:${x.color}"></i></td><td>km ${n1(x.startKm)}–${n1(x.endKm)}<br><span class="muted small">${label}</span></td><td class="num">${dur(min)}<br><span class="muted small">${tgt}</span></td></tr>`;
+    let rows = '';
+    if (works.length > 6) {
+      const a = segs.indexOf(works[0]), b = segs.indexOf(works.at(-1)), on = works[0].b, off = segs[a + 1]?.b;
+      rows = segs.slice(0, a).map(x => row(x, esc(x.b.label), x.b.min ?? x.min, target(x.b, profile))).join('')
+        + row({ ...works[0], endKm: works.at(-1).endKm }, `Series 1–${works.length}: ${dur(on.min)} a ${target(on, profile)}${off && !off.work ? ` / ${dur(off.min)} suave` : ''}`, segs.slice(a, b + 1).reduce((s, x) => s + (x.b.min ?? 0), 0), '')
+        + segs.slice(b + 1).map(x => row(x, esc(x.b.label), x.b.min ?? x.min, target(x.b, profile))).join('');
+    } else rows = segs.map(x => row(x, `${x.work && !x.repeats ? `<b>Serie ${x.n}</b> · ` : ''}${esc(x.b.label)}`, x.repeats ? x.min : x.b.min ?? x.min, target(x.b, profile))).join('');
+    const notes = [];
+    if (p.approach >= 2) notes.push(`Alarga el calentamiento unos ${Math.round(p.approach)}′ rodando suave para llegar ${pref === 'climb' ? 'al pie del puerto' : 'al llano'} antes de empezar las series.`);
+    if (works[0]?.repeats) notes.push(`Haz cada serie subiendo a ritmo y baja recuperando; la subida dura unos ${Math.round(works[0].upMin)}′.`);
+    if (spec.series && p.fit < 0.75) notes.push(`Solo el ${Math.round(p.fit * 100)} % de las series cae en ${pref === 'climb' ? 'subida' : 'llano y fuera de la ciudad'}: si puedes, elige otra ruta.`);
+    if (p.short > 2) notes.push(`La ruta se queda corta para la sesión: faltan unos ${p.short}′ (alárgala o sube los km).`);
+    if (p.homeKm > 2) notes.push(`Al terminar la sesión te quedan ${n1(p.homeKm)} km de vuelta suave a casa.`);
+    return `<div class="card"><h2>Tu sesión en esta ruta</h2><table class="zones"><tbody>${rows}</tbody></table>
+      ${notes.map(t => `<p class="small">${t}</p>`).join('')}</div>`;
   }
 
   // Dónde hacer las series en la ruta elegida.
@@ -271,4 +318,5 @@ export async function routesScreen(profile, session, back) {
   }
 }
 
+const ZNAMES = ['Muy suave', 'Resistencia', 'Tempo', 'Umbral', 'VO2max', 'Anaeróbico', 'Sprint'];
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
