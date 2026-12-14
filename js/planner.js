@@ -70,7 +70,7 @@ async function orsNow(points) {
     const f = (await r.json()).features[0], c = f.geometry.coordinates, segs = [];
     for (const [a, b, v] of f.properties.extras?.waytype?.values ?? [])
       for (let i = a; i < b; i++) segs.push([c[i + 1][0], c[i + 1][1], hav(c[i], c[i + 1]), [3, 4, 6, 7].includes(v), v === 1]);
-    return { coords: c, km: f.properties.summary.distance / 1000, up: f.properties.summary.ascent ?? 0, segs };
+    return { coords: c, km: f.properties.summary.distance / 1000, up: f.properties.ascent ?? f.properties.summary.ascent ?? 0, segs };
   }
 }
 // BRouter tramo a tramo (cálculos cortos, que el servidor corta menos) cuando la ruta entera no sale.
@@ -262,6 +262,12 @@ async function withElevation(pts) {
 }
 const routeKm = c => c.reduce((s, p, i) => i ? s + hav(c[i - 1], p) : 0, 0);
 const routeUp = c => { let u = 0; for (let i = 1; i < c.length; i++) u += Math.max(0, c[i][2] - c[i - 1][2]); return u; };
+// Desnivel positivo con la altitud suavizada (media de 5 puntos) para no sumar ruido.
+function smoothUp(c) {
+  if (!c.some(p => p[2] != null)) return 0;
+  const e = c.map((_, i) => { const w = c.slice(Math.max(0, i - 2), i + 3).map(p => p[2] ?? 0); return w.reduce((a, b) => a + b, 0) / w.length; });
+  let u = 0; for (let i = 1; i < e.length; i++) u += Math.max(0, e[i] - e[i - 1]); return Math.round(u);
+}
 
 // Fracción de la ruta que repite carretera en sentido contrario (idas y vueltas por el mismo sitio).
 function overlap(coords, skip = () => false) {
@@ -286,12 +292,12 @@ function evaluate(r, ctx) {
   let fam = 0, n = 0; for (let i = 0; i < r.coords.length; i += step) { n++; if (roads.known(r.coords[i])) fam++; }
   let cityKm = 0, urban = 0, traffic = 0;
   for (const [lon, lat, d, u, t] of r.segs ?? []) { if (inCity(cities, [lon, lat])) cityKm += d; else if (u) urban += d; if (t) traffic += d; }
-  const o = { ...r, climbs, climb: pref === 'climb' ? best?.c ?? null : null, climbMin: best ? Math.round(best.t) : 0,
+  const o = { ...r, up: r.up > 0 ? r.up : smoothUp(r.coords), climbs, climb: pref === 'climb' ? best?.c ?? null : null, climbMin: best ? Math.round(best.t) : 0,
     flat: flats[0] ?? null, needKm, fam: roads.cells.size ? fam / n : 0, ovl: overlap(r.coords, p => inCity(cities, p)), cityKm, urban, traffic };
   // Km de ciudad que se pueden evitar: los que superan la salida más corta (ida y vuelta).
   const extraCity = Math.max(0, cityKm - ctx.minCity) / o.km;
   const terrain = pref === 'climb' ? (o.climb ? Math.min(o.climbMin / Math.max(need.min, 5), 2) * 4 : 0)
-    : pref === 'flat' ? Math.min((o.flat?.km ?? 0) / Math.max(needKm, 2), 2) * 4 : 0;
+    : pref === 'flat' ? Math.min((o.flat?.km ?? 0) / Math.max(needKm, 2), 2) * 4 - Math.min(4, o.up / o.km / 5) : 0;
   o.score = terrain + 4 * o.fam - 12 * extraCity - 4 * urban / o.km - 12 * traffic / o.km - 8 * o.ovl - 4 * Math.abs(o.km - km) / km;
   o.bad = extraCity > 0.25 || traffic / o.km > 0.2 || o.ovl > 0.35 || o.km > km * 1.5 || o.km < km * 0.6;
   o.fits = pref === 'climb' ? o.climbMin >= need.min * 0.8 : pref === 'flat' ? (o.flat?.km ?? 0) >= needKm * 0.8 : true;

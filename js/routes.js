@@ -166,8 +166,11 @@ export async function routesScreen(profile, session, back) {
   // Tramos destacados de la ruta elegida: subidas y tramo llano para las series.
   function marks(r) {
     if (!r) return [];
-    const m = (r.climbs ?? []).map((c, i) => ({ ...c, color: '#ff5a5a', label: `S${i + 1}` }));
-    if (r.flat) m.push({ ...r.flat, color: '#36c28a', label: 'Llano' });
+    // Subidas: ↗1, ↗2… · donde van las series (puerto elegido o tramo llano), en verde y con la etiqueta "Series".
+    const withSeries = session && need.min;
+    const m = (r.climbs ?? []).map((c, i) => pref === 'climb' && c === r.climb && withSeries
+      ? { ...c, color: '#36c28a', label: 'Series' } : { ...c, color: '#ff5a5a', label: `↗${i + 1}` });
+    if (r.flat && pref === 'flat') m.push({ ...r.flat, color: '#36c28a', label: withSeries ? 'Series' : 'Llano' });
     return m;
   }
   function marksFc() {
@@ -232,7 +235,7 @@ export async function routesScreen(profile, session, back) {
         ${favMode ? `<p class="muted small">${n1(r.km)} km · ${r.up} m+ · ~${hm(estMinutes(r.km, r.up))}</p>` : ''}</div>
       ${seriesHint(r)}
       ${r.climbs.length ? `<div class="card"><h2>Subidas</h2><table class="zones"><tbody>${r.climbs.map((c, i) => `
-        <tr><td class="zid" style="color:#ff5a5a">S${i + 1}</td><td>km ${n1(c.startKm)}–${n1(c.endKm)}<br><span class="muted small">${climbTxt(c)}</span></td>
+        <tr><td class="zid" style="color:${pref === 'climb' && c === r.climb && session && need.min ? '#36c28a' : '#ff5a5a'}">↗${i + 1}</td><td>km ${n1(c.startKm)}–${n1(c.endKm)}<br><span class="muted small">${climbTxt(c)}</span></td>
         <td class="num">~${Math.round(climbMinutes(c, need.watts, need.kg))}′</td></tr>`).join('')}</tbody></table>
         <p class="muted small">Tiempo estimado a ${need.watts} W${profile.ftpEstimated ? ' (FTP estimado)' : ''}.</p></div>` : ''}
       <button class="btn wide" data-gpx>Exportar GPX para el ciclocomputador</button>
@@ -252,15 +255,17 @@ export async function routesScreen(profile, session, back) {
     if (pref === 'climb' && r.climb) {
       const i = r.climbs.indexOf(r.climb), t = climbMinutes(r.climb, need.watts, need.kg);
       const kmSerie = need.min / 60 * speedAt(need.watts, r.climb.avg, need.kg);
-      return `<div class="card hint"><h2>Dónde hacer las series</h2><p>Haz ${reps} en la <b>subida S${i + 1}</b> (km ${n1(r.climb.startKm)}): ${climbTxt(r.climb).replace(/\.$/, "")}.
+      return `<div class="card hint"><h2>Dónde hacer las series</h2><p>Haz ${reps} en la <b>subida ↗${i + 1}</b> (marcada en verde como "Series") (km ${n1(r.climb.startKm)}): ${climbTxt(r.climb).replace(/\.$/, "")}.
         ${t >= need.min * 1.6 ? `Cada serie cubre unos ${n1(kmSerie)} km de subida.` : ''} ${need.n > 1 ? 'Baja recuperando y repite.' : ''}
         ${t < need.min ? `Es algo corta (~${Math.round(t)}′): termina cada serie en el llano de después.` : ''}</p></div>`;
     }
     if (pref === 'flat' && r.flat) {
       const t = r.flat.km / speedAt(need.watts, 0, need.kg) * 60;
-      return `<div class="card hint"><h2>Dónde hacer las series</h2><p>Haz ${reps} en el <b>tramo llano</b> del km ${n1(r.flat.startKm)} al ${n1(r.flat.endKm)}
+      return `<div class="card hint"><h2>Dónde hacer las series</h2><p>Haz ${reps} en el <b>tramo llano</b> (marcado en verde como "Series") del km ${n1(r.flat.startKm)} al ${n1(r.flat.endKm)}
         (${n1(r.flat.km)} km, unos ${Math.round(t)}′ a ritmo de serie).${t < need.min ? ' No llega a una serie entera: enlázala con el tramo siguiente.' : ''}</p></div>`;
     }
+    if (pref === 'flat') return `<div class="card hint"><h2>Dónde hacer las series</h2><p>Esta ruta no tiene ningún tramo llano de al menos 2 km seguidos${r.up / r.km > 12 ? ' y tiene mucha subida' : ''}: para estas series es mejor otra de las propuestas.</p></div>`;
+    if (pref === 'climb') return `<div class="card hint"><h2>Dónde hacer las series</h2><p>Esta ruta no tiene una subida lo bastante larga para las series: mejor otra de las propuestas.</p></div>`;
     return '';
   }
 }
