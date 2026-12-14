@@ -61,7 +61,7 @@ async function brouterWhole(points) {
 // OpenRouteService, perfil de bici de carretera. Tipos de vía: 1 carretera principal, 3 calle, 4 camino, 6 carril bici, 7 acera.
 async function orsNow(points) {
   for (let k = 0; ; k++) {
-    const r = await fetch('https://api.openrouteservice.org/v2/directions/cycling-road/geojson', {
+    const r = await fetch('https://api.heigit.org/openrouteservice/v2/directions/cycling-road/geojson', {
       method: 'POST', headers: { Authorization: orsKey, 'Content-Type': 'application/json' },
       body: JSON.stringify({ coordinates: points, elevation: true, extra_info: ['waytype'], radiuses: points.map(() => 3000), options: { avoid_features: ['steps', 'ferries'] } }) });
     if (r.status === 401 || r.status === 403) throw new Error('La clave de OpenRouteService no es válida.');
