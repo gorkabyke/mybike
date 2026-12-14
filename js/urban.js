@@ -103,6 +103,8 @@ async function tile(x, y, lat) {
 // redonda). Una ciudad tiene 15–25 km/km²; un pueblo pequeño, una urbanización suelta o un parque como Collserola,
 // muy pocos. Vale para cualquier ciudad de España. Fuera del radio cargado, has() devuelve null.
 export const DENS = 9;
+// Las manchas más pequeñas que esto (km²) son pueblos: se cruzan sin problema y no cuentan como ciudad.
+export const MIN_AREA = 4;
 export async function urbanArea(start, radiusKm, onTile = () => {}) {
   const [cx, cy] = tileOf(start), span = radiusKm / tileKmAt(start[1]);
   const x0 = Math.floor(cx - span), x1 = Math.floor(cx + span), y0 = Math.floor(cy - span), y1 = Math.floor(cy + span);
@@ -122,11 +124,22 @@ export async function urbanArea(start, radiusKm, onTile = () => {}) {
     const km = S[d * (W + 1) + c] - S[b * (W + 1) + c] - S[d * (W + 1) + a] + S[b * (W + 1) + a];
     dense[y * W + x] = km / ((c - a) * (d - b) * cellKm * cellKm) >= DENS ? 1 : 0;
   }
-  const has = p => { const [tx, ty] = tileOf(p), x = Math.floor((tx - x0) * N), y = Math.floor((ty - y0) * N);
-    return x >= 0 && y >= 0 && x < W && y < H ? dense[y * W + x] === 1 : null; };
+  // Tamaño de cada mancha (4 vecinos): así se distingue una ciudad de un pueblo.
+  const lab = new Int32Array(W * H), areas = [0], st = [];
+  for (let i = 0; i < W * H; i++) if (dense[i] && !lab[i]) {
+    const id = areas.length; let n = 0; lab[i] = id; st.push(i);
+    while (st.length) { const j = st.pop(); n++; const x = j % W, y = (j - x) / W;
+      for (const k of [x > 0 ? j - 1 : -1, x < W - 1 ? j + 1 : -1, y > 0 ? j - W : -1, y < H - 1 ? j + W : -1])
+        if (k >= 0 && dense[k] && !lab[k]) { lab[k] = id; st.push(k); } }
+    areas.push(n * cellKm * cellKm);
+  }
+  const at = p => { const [tx, ty] = tileOf(p), x = Math.floor((tx - x0) * N), y = Math.floor((ty - y0) * N);
+    return x >= 0 && y >= 0 && x < W && y < H ? y * W + x : -1; };
+  const area = p => { const i = at(p); return i < 0 ? null : areas[lab[i]]; };
+  const has = (p, min = MIN_AREA) => { const i = at(p); return i < 0 ? null : lab[i] > 0 && areas[lab[i]] >= min; };
   const density = p => { const [tx, ty] = tileOf(p), x = Math.floor((tx - x0) * N), y = Math.floor((ty - y0) * N);
     if (x < 0 || y < 0 || x >= W || y >= H) return null;
     const a = Math.max(0, x - R), b = Math.max(0, y - R), c = Math.min(W, x + R + 1), d = Math.min(H, y + R + 1);
     return (S[d * (W + 1) + c] - S[b * (W + 1) + c] - S[d * (W + 1) + a] + S[b * (W + 1) + a]) / ((c - a) * (d - b) * cellKm * cellKm); };
-  return { has, density, cellKm, tiles: list.length };
+  return { has, area, density, cellKm, tiles: list.length };
 }
