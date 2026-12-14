@@ -390,7 +390,7 @@ async function flatTargetsL(start, km, L, cities) {
 async function nearbyStart(start) {
   for (const d of [0.15, 0.3, 0.6]) for (let b = 0; b < 360; b += 45) {
     const p = dest(start, b, d);
-    try { await route([p, dest(p, b, 1), p]); return p; } catch (e) { if (!/island|no track/i.test(e.message)) return null; }
+    try { await route([p, dest(p, b, 1), p]); return p; } catch (e) { if (!/island|no track|routable point/i.test(e.message)) return null; }
   }
   return null;
 }
@@ -488,7 +488,7 @@ export async function planRoutes(start, km, pref, need, tracks, onStep = () => {
     try { const r = await job(); fresh.push(r); } catch (e) { log.push('job: ' + e.message); }
     if (fresh.filter(r => !r.bad && r.fits).length >= 3 || fresh.length >= budget) break;
   }
-  if (!ownOk.length && !fresh.length && !moved && log.some(l => /island|no track/i.test(l))) {
+  if (!ownOk.length && !fresh.length && !moved && log.some(l => /island|no track|routable point/i.test(l))) {
     onStep('El punto de salida no tiene calles para bici: busco la más cercana…');
     const s2 = await nearbyStart(start);
     if (s2) return planRoutes(s2, km, pref, need, tracks, onStep, stream, true);
