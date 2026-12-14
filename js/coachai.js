@@ -52,7 +52,9 @@ async function gemini(key, system, contents, schema) {
       r = await fetch(`${API}/${m}:generateContent`, {
         method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
         body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents,
-          generationConfig: { temperature: 0.4, ...(/2\.5-flash/.test(m) ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+          // Gemini 3.x piensa a nivel medio por defecto (lento con tantos datos): se le pide pensar poco y no se toca la temperatura.
+          generationConfig: { ...(/gemini-[3-9]/.test(m) ? { thinkingConfig: { thinkingLevel: 'low' } }
+            : { temperature: 0.4, ...(/2\.5-flash/.test(m) ? { thinkingConfig: { thinkingBudget: 0 } } : {}) }),
             ...(schema ? { responseMimeType: 'application/json', responseSchema: schema } : {}) } }),
         signal: timeout(Math.max(3000, Math.min(25000, deadline - Date.now()))) });
     } catch (e) { last = /abort|timeout/i.test(e.name + e.message) ? 'tarda demasiado' : 'sin conexión'; break; }
@@ -166,7 +168,13 @@ export async function ask(profile, history) {
   const key = await getKey();
   if (!key) throw new Error('sin clave');
   const ctx = await context(profile);
-  const contents = history.slice(-12).map(m => ({ role: m.from === 'me' ? 'user' : 'model', parts: [{ text: m.text }] }));
+  // Turnos alternos usuario/modelo (los mensajes seguidos del mismo lado se unen) y siempre empezando por el usuario.
+  const contents = [];
+  for (const m of history.slice(-12)) {
+    const role = m.from === 'me' ? 'user' : 'model', last = contents.at(-1);
+    if (!last && role === 'model') continue;
+    if (last?.role === role) last.parts[0].text += '\n' + m.text; else contents.push({ role, parts: [{ text: m.text }] });
+  }
   const out = await gemini(key, `${SYSTEM}\n\nDATOS DEL CICLISTA:\n${JSON.stringify(ctx)}`, contents, SCHEMA);
   let changed = null;
   if (out.actions?.length) {

@@ -26,7 +26,8 @@ export function terrainFor(id) {
   if (!id) return 'any';
   const w = WORKOUTS[id];
   if (w.climb) return 'climb';
-  return ['thr', 'hi', 'test'].includes(w.kind) || ['ss', 'tempo'].includes(id) ? 'flat' : 'any';
+  // Series a ritmo sostenido (también los fondos con tempo o sweet spot): mejor en llano.
+  return ['thr', 'hi', 'test', 'tempo'].includes(w.kind) ? 'flat' : 'any';
 }
 // Serie más larga (bloques seguidos por encima del 80 % FTP) y su potencia media.
 export function sessionNeed(session, profile) {
@@ -460,12 +461,16 @@ export async function planRoutes(start, km, pref, need, tracks, onStep = () => {
     if (fresh.filter(r => !r.bad && r.fits).length >= 3 || fresh.length >= budget) break;
   }
   if (!ownOk.length && !fresh.length) throw new Error('No se pudo calcular ninguna ruta. Comprueba la conexión o prueba otro punto de salida.');
+  // Salir de la ciudad cuanto antes: solo valen las rutas que no pasan por ciudad mucho más que la que menos pasa
+  // (desde el centro de una ciudad grande, algo de ciudad es inevitable; lo que sobra, no).
+  const okKm = r => r.km >= km * 0.6 && r.km <= km * 1.6;
+  const leastCity = Math.min(Infinity, ...fresh.filter(okKm).map(r => r.cityKm));
+  const cityOk = r => r.cityKm <= Math.max(ctx.minCity, leastCity) + 0.25 * r.km;
   // Sesiones con series: solo se proponen rutas que cumplen el objetivo (mejor 2 buenas que 4 malas).
   debug.fresh = fresh; debug.jobs = jobs.length;
   // Los km pueden subir o bajar bastante si así se llega a un buen llano o puerto.
   if (pref !== 'any') {
-    const okKm = r => r.km >= km * 0.6 && r.km <= km * 1.6;
-    const sane = r => okKm(r) && r.ovl <= 0.5 && r.traffic / r.km <= 0.35 && (pref !== 'flat' || r.up / r.km <= 15);
+    const sane = r => okKm(r) && r.ovl <= 0.5 && r.traffic / r.km <= 0.35 && (r.own || cityOk(r)) && (pref !== 'flat' || r.up / r.km <= 15);
     const flatKm = r => r.flat?.km ?? 0;
     const all = [...out, ...fresh];
     const pick = list => { const res = [];
@@ -473,17 +478,19 @@ export async function planRoutes(start, km, pref, need, tracks, onStep = () => {
       return res; };
     let res = pick([...out.filter(r => r.fits && sane(r)), ...fresh.filter(r => r.fits && sane(r)).sort((a, b) => b.score - a.score)]);
     // Si nada cumple del todo: las 2 que más se acercan, avisando de lo que les falta.
-    if (!res.length) res = pick(all.filter(r => okKm(r) && (pref === 'flat' ? flatKm(r) >= 3 && r.up / r.km <= 15 : r.climbMin >= need.min * 0.5))
+    if (!res.length) res = pick(all.filter(r => okKm(r) && (r.own || cityOk(r)) && r.traffic / r.km <= 0.35 && (pref === 'flat' ? flatKm(r) >= 3 && r.up / r.km <= 15 : r.climbMin >= need.min * 0.5))
       .sort((a, b) => pref === 'flat' ? flatKm(b) - flatKm(a) : b.climbMin - a.climbMin)).slice(0, 2).map(r => ({ ...r, partial: true }));
     if (!res.length) throw new Error(pref === 'flat'
       ? 'No he encontrado ninguna ruta con un tramo llano largo fuera de la ciudad a esta distancia. Prueba con más km o con otro punto de salida.'
       : 'No he encontrado ningún puerto que dure lo que piden las series a esta distancia. Prueba con más km o con otro punto de salida.');
-    return res.slice(0, 4);
+    return res.slice(0, 3);
   }
-  const good = fresh.filter(r => !r.bad);
-  const pool = (good.length ? good : fresh).sort((a, b) => (b.fits - a.fits) || b.score - a.score);
+  // Rutas libres: nunca rutas rotas, demasiado cortas o largas, con tráfico, idas y vueltas o ciudad de sobra.
+  const pool = fresh.filter(r => r.km >= km * 0.6 && r.km <= km * 1.5 && r.traffic / r.km <= 0.2 && r.ovl <= 0.35 && cityOk(r))
+    .sort((a, b) => b.score - a.score);
+  if (!ownOk.length && !pool.length) throw new Error('No he encontrado ninguna ruta que salga rápido de la ciudad y sin tráfico con esos km. Prueba con otros km o con otro punto de salida.');
   // Tus salidas van primero, salvo que una ruta nueva sea claramente mejor.
   const ownBest = ownOk.length ? Math.max(...ownOk.map(o => o.score)) : -Infinity;
   const better = pool.filter(r => r.score > ownBest + 2);
-  return [...better, ...ownOk, ...pool.filter(r => !better.includes(r))].slice(0, 4);
+  return [...better, ...ownOk, ...pool.filter(r => !better.includes(r))].slice(0, 3);
 }

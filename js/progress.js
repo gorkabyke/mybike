@@ -73,7 +73,7 @@ export async function progress(profile) {
       <h2 class="sec">Actividades</h2>
       ${acts.length ? acts.slice(0, 30).map(a => `<button class="card session" data-act="${a.id}">
         <span class="muted small">${fmtDate(a.date, { weekday: 'long', day: 'numeric', month: 'short' })}</span>
-        <b>${a.name}</b><span class="muted">${hm(a.min)}${a.distKm ? ` · ${a.distKm} km` : ''}${a.elev ? ` · ${a.elev} m+` : ''}${a.tss != null ? ` · TSS ${a.tss}` : ''}</span></button>`).join('')
+        <b>${escH(a.name)}</b><span class="muted">${hm(a.min)}${a.distKm ? ` · ${a.distKm} km` : ''}${a.elev ? ` · ${a.elev} m+` : ''}${a.tss != null ? ` · TSS ${a.tss}` : ''}</span></button>`).join('')
         : '<p class="muted">Aún no hay actividades.</p>'}
     </section>`, async e => {
     if (e.target.closest('[data-log]')) return logActivity(profile, todayISO(), () => progress(profile));
@@ -131,6 +131,7 @@ export function logActivity(profile, date, back) {
     } catch (err) { msg(err.message || 'No se pudo leer el archivo.'); }
   };
 }
+const escH = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const msg = t => { const m = document.querySelector('.msg'); if (m) m.textContent = t; };
 const mark = el => { el.parentElement.querySelectorAll('.chip').forEach(c => c.classList.remove('on')); el.classList.add('on'); };
 const rpeField = v => `<div class="field"><label class="lbl">Esfuerzo percibido (RPE)</label><div class="chips rpe">${Array.from({ length: 10 }, (_, i) =>
@@ -151,7 +152,7 @@ export async function activityDetail(id, profile, back, askFeedback = false) {
   show(`<section>
       <button class="back" data-back>‹ Volver</button>
       <p class="kicker">${fmtDate(a.date, { weekday: 'long', day: 'numeric', month: 'long' })}</p>
-      <h1>${a.name}</h1>
+      <h1>${escH(a.name)}</h1>
       ${ses ? `<div class="card"><h2>Sesión del plan</h2><p><b>${WORKOUTS[ses.id].name}</b> · ${hm(metrics(buildSession(ses.id, ses.min)).min)} ${statusBadge(st)}</p></div>` : ''}
       <div class="grid three">
         ${stat('Duración', hm(a.min))}${stat('Distancia', a.distKm != null ? a.distKm + ' km' : null)}${stat('Desnivel', a.elev != null ? a.elev + ' m' : null)}

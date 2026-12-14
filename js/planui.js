@@ -365,7 +365,11 @@ export async function coach(profile) {
         : await applyWeek(profile, r.week, r.reset ? null : r.avail);
     }
     const note = log.at(-1).note;
-    log.push({ from: 'bot', html: (note ? `<span class="muted small">${note} Te respondo con el chat sencillo:</span><br>` : '') + reply });
+    // Si la IA ha fallado y el chat sencillo tampoco lo entiende, mejor decirlo claro que contestar "no te he entendido".
+    const html = note && !range && !feel && reply.startsWith('No te he entendido')
+      ? `${note} Vuelve a preguntármelo en un rato. Mientras, puedo cambiar tu semana si me dices días y horas (<i>"esta semana solo puedo el martes 2 horas"</i>).`
+      : (note ? `<span class="muted small">${note} Te respondo con el chat sencillo:</span><br>` : '') + reply;
+    log.push({ from: 'bot', html });
     await store.set('chat', log.slice(-40));
     coach(profile);
     }
