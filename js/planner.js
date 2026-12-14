@@ -344,8 +344,17 @@ function mergeFlats(list) {
 
 // Tramos llanos candidatos según el modelo de relieve: rectas de unos needKm km, en tierra,
 // fuera de la ciudad y con muy poco desnivel, a una distancia que permita ir y volver con los km pedidos.
+// Si no hay rectas tan largas (llanos entre pueblos, como el Delta del Llobregat), se prueba con más cortas.
 async function flatTargets(start, km, needKm, cities) {
-  const L = Math.max(4, Math.min(12, needKm)), maxD = Math.max(5, (km * 1.5 - L) / 2.5), cands = [];
+  const L0 = Math.max(4, Math.min(12, needKm));
+  for (const L of [...new Set([L0, Math.min(L0, 8), 5])]) {
+    const t = await flatTargetsL(start, km, L, cities);
+    if (t.length) return t;
+  }
+  return [];
+}
+async function flatTargetsL(start, km, L, cities) {
+  const maxD = Math.max(5, (km * 1.5 - L) / 2.5), cands = [];
   for (let b = 0; b < 360; b += 20) {
     const minD = escapeKm(cities, start, b) + L / 2;
     for (let d = Math.max(3, minD); d <= maxD; d += 2) {
@@ -490,6 +499,9 @@ export async function planRoutes(start, km, pref, need, tracks, onStep = () => {
     // Si nada cumple del todo: las 2 que más se acercan, avisando de lo que les falta.
     if (!res.length) res = pick(all.filter(r => okKm(r) && (r.own || cityOk(r)) && r.traffic / r.km <= 0.35 && (pref === 'flat' ? flatKm(r) >= 3 && r.up / r.km <= 10 : r.climbMin >= need.min * 0.5))
       .sort((a, b) => pref === 'flat' ? flatKm(b) - flatKm(a) : b.climbMin - a.climbMin)).slice(0, 2).map(r => ({ ...r, partial: true }));
+    // Gorka prefiere una ruta con algo de ciudad o con otros km antes que ninguna: las 2 que mejor cumplen, avisando.
+    if (!res.length) res = pick(all.filter(r => r.km >= km * 0.5 && r.km <= km * 1.8 && r.traffic / r.km <= 0.35 && (pref === 'flat' ? flatKm(r) >= 2 : r.climbMin >= need.min * 0.4))
+      .sort((a, b) => pref === 'flat' ? (flatKm(b) - b.up / b.km / 3) - (flatKm(a) - a.up / a.km / 3) : b.climbMin - a.climbMin)).slice(0, 2).map(r => ({ ...r, partial: true }));
     if (!res.length) throw new Error(pref === 'flat'
       ? 'No he encontrado ninguna ruta con un tramo llano largo fuera de la ciudad a esta distancia. Prueba con más km o con otro punto de salida.'
       : 'No he encontrado ningún puerto que dure lo que piden las series a esta distancia. Prueba con más km o con otro punto de salida.');
@@ -498,6 +510,9 @@ export async function planRoutes(start, km, pref, need, tracks, onStep = () => {
   // Rutas libres: nunca rutas rotas, demasiado cortas o largas, con tráfico, idas y vueltas o ciudad de sobra.
   const pool = fresh.filter(r => r.km >= km * 0.6 && r.km <= km * 1.5 && r.traffic / r.km <= 0.2 && r.ovl <= 0.35 && cityOk(r))
     .sort((a, b) => b.score - a.score);
+  // Sin ninguna buena: las 2 con menos ciudad (avisando), mejor que ninguna.
+  if (!ownOk.length && !pool.length) pool.push(...fresh.filter(r => r.km >= km * 0.5 && r.km <= km * 1.8 && r.traffic / r.km <= 0.35 && r.ovl <= 0.5)
+    .sort((a, b) => a.cityKm / a.km - b.cityKm / b.km).slice(0, 2).map(r => ({ ...r, partial: true })));
   if (!ownOk.length && !pool.length) throw new Error(ctx.minCity > km * 0.5
     ? `Desde aquí hacen falta unos ${Math.round(ctx.minCity)} km solo para salir de la ciudad y volver: con ${km} km no da. Prueba con más km o con otro punto de salida.`
     : 'No he encontrado ninguna ruta que salga rápido de la ciudad y sin tráfico con esos km. Prueba con otros km o con otro punto de salida.');
