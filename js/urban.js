@@ -104,7 +104,7 @@ async function tile(x, y, lat) {
 // muy pocos. Vale para cualquier ciudad de España. Fuera del radio cargado, has() devuelve null.
 export const DENS = 9;
 // Las manchas más pequeñas que esto (km²) son pueblos: se cruzan sin problema y no cuentan como ciudad.
-export const MIN_AREA = 4;
+export const MIN_AREA = 8;
 export async function urbanArea(start, radiusKm, onTile = () => {}) {
   const [cx, cy] = tileOf(start), span = radiusKm / tileKmAt(start[1]);
   const x0 = Math.floor(cx - span), x1 = Math.floor(cx + span), y0 = Math.floor(cy - span), y1 = Math.floor(cy + span);

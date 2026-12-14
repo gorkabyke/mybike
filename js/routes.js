@@ -230,7 +230,7 @@ export async function routesScreen(profile, session, back) {
     const sub = x => x.climb ? ` · subida de ${x.climbMin}′` : '';
     document.querySelector('.rlist').innerHTML = favMode ? '' : routes.map((x, i) => `<button class="card session${i === sel ? ' sel' : ''}" data-r="${i}">
       <b><i class="dot" style="background:${COLORS[i % 4]}"></i>Ruta ${'ABCD'[i]}${tag(x) ? ` <span class="st ok">${tag(x)}</span>` : ''}</b>
-      <span class="muted">${n1(x.km)} km · ${Math.round(x.up)} m+ · ~${hm(estMinutes(x.km, x.up))}${sub(x)}${x.cityKm >= 2 ? ` · ${Math.round(x.cityKm)} km de ciudad` : ''}</span></button>`).join('');
+      <span class="muted">${n1(x.km)} km · ${Math.round(x.up)} m+ · ~${hm(estMinutes(x.km, x.up))}${sub(x)}${x.cityKm >= 2 ? ` · ${Math.round(x.cityKm)} km de ciudad` : ''}${x.traffic >= 2 ? ` · ${Math.round(x.traffic)} km con tráfico` : ''}</span></button>`).join('');
     const ms = marks(r);
     document.querySelector('.rdetail').innerHTML = `<div class="card"><h2>${favMode ? '★ ' + esc(r.name) : `Perfil de la ruta ${'ABCD'[sel]}`}</h2>${profileChart(r.coords, ms)}
         ${favMode ? `<p class="muted small">${n1(r.km)} km · ${r.up} m+ · ~${hm(estMinutes(r.km, r.up))}</p>` : ''}</div>
