@@ -332,7 +332,14 @@ export async function coach(profile) {
     log.push({ from: 'me', html: escH(text), text });
     if (key) {
       msgs.insertAdjacentHTML('beforeend', `<div class="bubble me">${escH(text)}</div><div class="bubble bot muted">Pensando…</div>`);
-      msgs.lastElementChild.scrollIntoView({ block: 'end' });
+      const wait = msgs.lastElementChild, t0 = Date.now();
+      wait.scrollIntoView({ block: 'end' });
+      const tick = setInterval(() => { const s = Math.round((Date.now() - t0) / 1000); wait.textContent = `Pensando… ${s} s${s > 15 ? ' (la IA va lenta; si tarda más, te respondo yo)' : ''}`; }, 1000);
+      try { return await askAndShow(); } finally { clearInterval(tick); }
+    }
+    return simple();
+
+    async function askAndShow() {
       try {
         const hist = log.filter(m => m.text != null).map(m => ({ from: m.from, text: m.text }));
         const r = await ask(profile, hist);
@@ -343,7 +350,10 @@ export async function coach(profile) {
         if (/clave/.test(err.message)) { log.push({ from: 'bot', html: escH(err.message) + ' Revísala con el botón "Quitar la clave de la IA" y vuelve a pegarla.' }); await store.set('chat', log.slice(-40)); return coach(profile); }
         log.at(-1).note = escH(err.message);   // sin IA: se intenta con el chat sencillo
       }
+      return simple();
     }
+
+    async function simple() {
     const feel = feelingChange(text, await ensurePlan(profile));
     const range = parseRange(text, todayISO());
     let reply;
@@ -358,6 +368,7 @@ export async function coach(profile) {
     log.push({ from: 'bot', html: (note ? `<span class="muted small">${note} Te respondo con el chat sencillo:</span><br>` : '') + reply });
     await store.set('chat', log.slice(-40));
     coach(profile);
+    }
   }
 }
 

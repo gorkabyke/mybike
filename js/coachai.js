@@ -28,7 +28,7 @@ async function models(key) {
   if (c?.list && Date.now() - c.at < 7 * 864e5) return c.list;
   let list = [];
   try {
-    const r = await fetch(`${API}/models?pageSize=200`, { headers: { 'x-goog-api-key': key } });
+    const r = await fetch(`${API}/models?pageSize=200`, { headers: { 'x-goog-api-key': key }, signal: timeout(8000) });
     if (r.status === 400 || r.status === 403) throw new Error('La clave de la IA no es válida.');
     list = ((await r.json()).models ?? []).filter(m => (m.supportedGenerationMethods ?? []).includes('generateContent')
       && /flash/.test(m.name) && !/lite|image|tts|audio|live|thinking|exp|embed|8b|computer|robotics/.test(m.name)).map(m => m.name);
@@ -39,17 +39,23 @@ async function models(key) {
   await store.set('aiModel', { list, at: Date.now() });
   return list;
 }
+// Tiempo límite de una petición (AbortSignal.timeout no existe en iOS antiguos).
+const timeout = ms => { const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal; };
 async function gemini(key, system, contents, schema) {
   const list = await models(key);
+  const deadline = Date.now() + 40000;   // como mucho 40 s en total
   let last = '';
-  for (const m of list.slice(0, 3)) for (let k = 0; k < 2; k++) {
+  models: for (const m of list.slice(0, 3)) for (let k = 0; k < 2; k++) {
+    if (Date.now() > deadline - 3000) break models;
     let r;
     try {
       r = await fetch(`${API}/${m}:generateContent`, {
         method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
         body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents,
-          generationConfig: { temperature: 0.4, ...(schema ? { responseMimeType: 'application/json', responseSchema: schema } : {}) } }) });
-    } catch { last = 'sin conexión'; break; }
+          generationConfig: { temperature: 0.4, ...(/2\.5-flash/.test(m) ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+            ...(schema ? { responseMimeType: 'application/json', responseSchema: schema } : {}) } }),
+        signal: timeout(Math.max(3000, Math.min(25000, deadline - Date.now()))) });
+    } catch (e) { last = /abort|timeout/i.test(e.name + e.message) ? 'tarda demasiado' : 'sin conexión'; break; }
     if (r.ok) {
       if (list[0] !== m) await store.set('aiModel', { list: [m, ...list.filter(x => x !== m)], at: Date.now() });
       const txt = (await r.json()).candidates?.[0]?.content?.parts?.filter(p => !p.thought).map(p => p.text ?? '').join('') ?? '';
