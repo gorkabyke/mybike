@@ -226,8 +226,8 @@ export async function routesScreen(profile, session, back) {
       try { msg('Leyendo tus salidas de Strava…'); tracks = (await syncTracks()) ?? []; } catch {}
       routes = await planRoutes(start, km, pref, need, tracks, msg, tracks.length ? rideStream : null);
       sel = 0;
-      msg(pref === 'climb' && routes.some(r => r.partial) ? 'No hay un puerto tan largo como piden las series cerca: te enseño los que más se acercan. Termina cada serie en el llano de después.'
-        : pref === 'flat' && routes.some(r => r.partial) ? 'No hay un llano tan largo como piden las series cerca: te enseño las rutas con el llano más largo (en verde). Enlaza las series dando la vuelta al final del tramo.'
+      msg(pref === 'climb' && routes.some(r => r.partial) ? 'No hay cerca un puerto donde quepan las series enteras: te enseño los que más se acercan (mira los minutos de subida de cada ruta).'
+        : pref === 'flat' && routes.some(r => r.partial) ? 'No hay cerca un llano donde quepan todas las series: te enseño las rutas donde mejor encajan (mira el % de series en llano de cada una).'
         : routes.some(r => r.partial) ? 'Desde aquí no hay una ruta que salga enseguida de la ciudad: te enseño las que menos ciudad tienen (mira los km de ciudad de cada una).' : '');
       draw();
       if (routes.suggestKm > km) moreBtn(routes.suggestKm);
