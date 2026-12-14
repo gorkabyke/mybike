@@ -230,7 +230,16 @@ export async function routesScreen(profile, session, back) {
         : pref === 'flat' && routes.some(r => r.partial) ? 'No hay un llano tan largo como piden las series cerca: te enseño las rutas con el llano más largo (en verde). Enlaza las series dando la vuelta al final del tramo.'
         : routes.some(r => r.partial) ? 'Desde aquí no hay una ruta que salga enseguida de la ciudad: te enseño las que menos ciudad tienen (mira los km de ciudad de cada una).' : '');
       draw();
-    } catch (err) { msg(err.message + (/No se pudo calcular|saturado/.test(err.message) && !(await store.get('orsKey')) ? ' Con una clave gratuita de OpenRouteService (⚙ Servicio de rutas) fallará mucho menos.' : '')); }
+      if (routes.suggestKm > km) moreBtn(routes.suggestKm);
+    } catch (err) { if (err.suggestKm > km) { msg(err.message); return moreBtn(err.suggestKm); }
+      msg(err.message + (/No se pudo calcular|saturado/.test(err.message) && !(await store.get('orsKey')) ? ' Con una clave gratuita de OpenRouteService (⚙ Servicio de rutas) fallará mucho menos.' : '')); }
+  }
+
+  // Ofrece repetir con más km (los que hacen falta para salir de la ciudad y que la sesión caiga en buen terreno).
+  function moreBtn(k) {
+    const el = document.querySelector('.msg');
+    el.insertAdjacentHTML('beforeend', ` <button class="btn ghost" data-more="${k}">Probar con ${k} km</button>`);
+    el.querySelector('[data-more]').onclick = () => { document.querySelector('[name=km]').value = k; gen(); };
   }
 
   async function showFavs() {
